@@ -753,18 +753,24 @@ export function createTtsSynthesisSlice({
 
     synthesizeAllBlocks: async () => {
       if (get().isBatchSynthesizing) return;
-      audioRuntimeControllers.batchSynthesisAbortController = new AbortController();
+      const ctrl = new AbortController();
+      audioRuntimeControllers.batchSynthesisAbortController = ctrl;
       set({ isBatchSynthesizing: true });
       try {
         const blocksToRender = get().project.blocks.filter(
           (b) => b.ttsStatus !== 'ok' || !b.generatedAudioUrl
         );
-        for (const blk of blocksToRender) {
-          if (audioRuntimeControllers.batchSynthesisAbortController?.signal.aborted) {
-            break;
-          }
-          await get().synthesizeBlock(blk.id, { forceRegenerate: true });
-        }
+        let cursor = 0;
+        const concurrency = Math.min(2, Math.max(1, blocksToRender.length));
+        await Promise.all(
+          Array.from({ length: concurrency }, async () => {
+            while (cursor < blocksToRender.length && !ctrl.signal.aborted) {
+              const blk = blocksToRender[cursor++];
+              if (!blk) break;
+              await get().synthesizeBlock(blk.id, { forceRegenerate: true });
+            }
+          })
+        );
       } finally {
         set({ isBatchSynthesizing: false });
         audioRuntimeControllers.batchSynthesisAbortController = null;
@@ -773,16 +779,22 @@ export function createTtsSynthesisSlice({
 
     regenerateAllBlocksAudio: async () => {
       if (get().isBatchSynthesizing) return;
-      audioRuntimeControllers.batchSynthesisAbortController = new AbortController();
+      const ctrl = new AbortController();
+      audioRuntimeControllers.batchSynthesisAbortController = ctrl;
       set({ isBatchSynthesizing: true });
       try {
         const allBlocks = [...get().project.blocks];
-        for (const blk of allBlocks) {
-          if (audioRuntimeControllers.batchSynthesisAbortController?.signal.aborted) {
-            break;
-          }
-          await get().synthesizeBlock(blk.id, { forceRegenerate: true });
-        }
+        let cursor = 0;
+        const concurrency = Math.min(2, Math.max(1, allBlocks.length));
+        await Promise.all(
+          Array.from({ length: concurrency }, async () => {
+            while (cursor < allBlocks.length && !ctrl.signal.aborted) {
+              const blk = allBlocks[cursor++];
+              if (!blk) break;
+              await get().synthesizeBlock(blk.id, { forceRegenerate: true });
+            }
+          })
+        );
       } finally {
         set({ isBatchSynthesizing: false });
         audioRuntimeControllers.batchSynthesisAbortController = null;
@@ -916,7 +928,22 @@ export function createTtsSynthesisSlice({
       );
 
       if (changed) {
-        const nextProject = { ...get().project, blocks: updatedBlocks };
+        const latestProject = get().project;
+        if (latestProject.id !== currentProject.id) return;
+        const updatedById = new Map(updatedBlocks.map((b) => [b.id, b]));
+        const mergedBlocks = latestProject.blocks.map((latestBlock) => {
+          const synced = updatedById.get(latestBlock.id);
+          if (!synced || synced.text !== latestBlock.text) return latestBlock;
+          return {
+            ...latestBlock,
+            ttsStatus: synced.ttsStatus,
+            cacheKey: synced.cacheKey,
+            generatedAudioUrl: synced.generatedAudioUrl,
+            waveformPeaks: synced.waveformPeaks,
+            timepoints: synced.timepoints,
+          };
+        });
+        const nextProject = { ...latestProject, blocks: mergedBlocks };
         persistProject(nextProject);
         set({ project: nextProject });
       }

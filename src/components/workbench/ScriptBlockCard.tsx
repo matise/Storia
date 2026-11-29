@@ -3,12 +3,14 @@ import {
   Activity,
   ArrowDown,
   ArrowUp,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   Clock,
   Feather,
   Headphones,
   Loader2,
+  MessageSquarePlus,
   Pause,
   Play,
   RefreshCw,
@@ -22,6 +24,7 @@ import {
   Zap,
   Dices,
 } from 'lucide-react';
+import { createBlocksContextBlock } from '../../services/agent/agentContextBuilder';
 import {
   BlockType,
   ScriptBlock,
@@ -68,6 +71,12 @@ export const ScriptBlockCard: React.FC<ScriptBlockCardProps> = ({
 }) => {
   const { t } = useTranslation();
   const selectBlock = useStoriaStore((s) => s.selectBlock);
+  const selectedBlockIds = useStoriaStore((s) => s.selectedBlockIds);
+  const toggleBlockSelection = useStoriaStore((s) => s.toggleBlockSelection);
+  const selectBlockRange = useStoriaStore((s) => s.selectBlockRange);
+  const addContextBlockToActiveChat = useStoriaStore(
+    (s) => s.addContextBlockToActiveChat
+  );
   const updateBlock = useStoriaStore((s) => s.updateBlock);
   const deleteBlock = useStoriaStore((s) => s.deleteBlock);
   const moveBlockRelative = useStoriaStore((s) => s.moveBlockRelative);
@@ -278,18 +287,33 @@ export const ScriptBlockCard: React.FC<ScriptBlockCardProps> = ({
     );
   }, [accentColor, isSelected, isPlayingThisBlock, isActivePlayheadBlock, isHovered]);
 
+  const isMultiSelected = selectedBlockIds.includes(block.id);
+
+  const handleCardClick = (e: React.MouseEvent) => {
+    if (e.shiftKey) {
+      e.preventDefault();
+      selectBlockRange(block.id);
+    } else if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      toggleBlockSelection(block.id);
+    } else {
+      selectBlock(block.id);
+    }
+  };
+
   return (
     <div
       id={`script-block-card-${block.id}`}
       data-testid={`script-block-card-${block.id}`}
-      onClick={() => selectBlock(block.id)}
+      data-multi-selected={isMultiSelected ? 'true' : 'false'}
+      onClick={handleCardClick}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       style={{
         background: themeStyle.background,
-        borderTopColor: themeStyle.borderTopColor,
-        borderRightColor: themeStyle.borderRightColor,
-        borderBottomColor: themeStyle.borderBottomColor,
+        borderTopColor: isMultiSelected && !isSelected ? '#818cf8' : themeStyle.borderTopColor,
+        borderRightColor: isMultiSelected && !isSelected ? '#818cf8' : themeStyle.borderRightColor,
+        borderBottomColor: isMultiSelected && !isSelected ? '#818cf8' : themeStyle.borderBottomColor,
         borderLeftColor: themeStyle.borderLeftColor,
         borderLeftWidth: '3.5px',
         boxShadow: themeStyle.boxShadow,
@@ -300,8 +324,42 @@ export const ScriptBlockCard: React.FC<ScriptBlockCardProps> = ({
       {/* 1. Collapsed Mode: Single Clean Compact Summary Strip */}
       {isCollapsed ? (
         <div className="flex items-center justify-between gap-2 text-xs">
-          {/* Left: Collapse Toggle + Index + Speaker Badge + Dialogue Text Snippet */}
+          {/* Left: Multi-Select Checkbox + Collapse Toggle + Index + Speaker Badge + Dialogue Text Snippet */}
           <div className="flex items-center gap-2 min-w-0 flex-1 mr-2">
+            <button
+              type="button"
+              data-testid={`select-block-checkbox-${block.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleBlockSelection(block.id);
+              }}
+              title="Toggle block multi-selection (Ctrl+Click / Shift+Click)"
+              className={`p-0.5 rounded transition-colors cursor-pointer shrink-0 ${
+                isMultiSelected
+                  ? 'text-indigo-400 hover:text-indigo-300'
+                  : 'text-slate-600 hover:text-slate-300'
+              }`}
+            >
+              {isMultiSelected ? (
+                <CheckSquare className="w-3.5 h-3.5" />
+              ) : (
+                <Square className="w-3.5 h-3.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              data-testid={`pin-block-to-chat-${block.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                addContextBlockToActiveChat(
+                  createBlocksContextBlock([block], { pinned: true })
+                );
+              }}
+              title="Add block to Agent Chat context"
+              className="p-0.5 rounded bg-slate-950 hover:bg-indigo-950/80 border border-slate-800 hover:border-indigo-600/60 text-slate-400 hover:text-indigo-300 transition-colors cursor-pointer shrink-0"
+            >
+              <MessageSquarePlus className="w-3 h-3" />
+            </button>
             <div className="flex items-center rounded bg-slate-950 border border-slate-800 p-0.5 shrink-0">
               <button
                 type="button"
@@ -521,8 +579,45 @@ export const ScriptBlockCard: React.FC<ScriptBlockCardProps> = ({
         <>
           {/* Top Bar: Block Index + Collapse Toggle, Type, Speaker, Didaskalije, Status, Tools, Reorder & Delete */}
           <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
-            {/* Left Side: Collapse Button, Index, Type, Speaker, SFX Controls, Director Notes */}
+            {/* Left Side: Multi-Select Checkbox, Collapse Button, Index, Type, Speaker, SFX Controls, Director Notes */}
             <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid={`select-block-checkbox-${block.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleBlockSelection(block.id);
+                }}
+                title="Toggle block multi-selection (Ctrl+Click / Shift+Click)"
+                className={`p-0.5 rounded transition-colors cursor-pointer shrink-0 ${
+                  isMultiSelected
+                    ? 'text-indigo-400 hover:text-indigo-300'
+                    : 'text-slate-600 hover:text-slate-300'
+                }`}
+              >
+                {isMultiSelected ? (
+                  <CheckSquare className="w-3.5 h-3.5" />
+                ) : (
+                  <Square className="w-3.5 h-3.5" />
+                )}
+              </button>
+
+              {/* Quick Pin Block to Agent Chat Context */}
+              <button
+                type="button"
+                data-testid={`pin-block-to-chat-${block.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  addContextBlockToActiveChat(
+                    createBlocksContextBlock([block], { pinned: true })
+                  );
+                }}
+                title="Add block to Agent Chat context"
+                className="p-0.5 rounded bg-slate-950 hover:bg-indigo-950/80 border border-slate-800 hover:border-indigo-600/60 text-slate-400 hover:text-indigo-300 transition-colors cursor-pointer shrink-0"
+              >
+                <MessageSquarePlus className="w-3 h-3" />
+              </button>
+
               {/* Collapse / Expand Toggle Button + Index Pill */}
               <div className="flex items-center rounded bg-slate-950 border border-slate-800 p-0.5">
                 <button

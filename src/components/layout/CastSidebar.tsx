@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronUp,
   Loader2,
+  MessageSquarePlus,
   Play,
   RefreshCw,
   Sliders,
@@ -13,6 +14,7 @@ import {
   UserPlus,
   Volume2,
 } from 'lucide-react';
+import { createSpeakerContextBlock } from '../../services/agent/agentContextBuilder';
 import { Speaker } from '../../types/storia';
 import { useStoriaStore } from '../../store/useStoriaStore';
 import { useTranslation } from '../../i18n/useTranslation';
@@ -48,6 +50,9 @@ export const CastSidebar: React.FC<CastSidebarProps> = ({ width = 280 }) => {
   const previewingSpeakerId = useStoriaStore((s) => s.previewingSpeakerId);
   const regenerateSpeakerAudio = useStoriaStore((s) => s.regenerateSpeakerAudio);
   const deleteSpeakerAudio = useStoriaStore((s) => s.deleteSpeakerAudio);
+  const addContextBlockToActiveChat = useStoriaStore(
+    (s) => s.addContextBlockToActiveChat
+  );
 
   const [expandedDspId, setExpandedDspId] = React.useState<string | null>(null);
   const [meterSnapshot, setMeterSnapshot] = React.useState<LiveMeterSnapshot>(() =>
@@ -251,6 +256,20 @@ export const CastSidebar: React.FC<CastSidebarProps> = ({ width = 280 }) => {
                     <span className="text-[10px] font-mono px-1 rounded bg-slate-800 text-slate-400">
                       Alt+{idx + 1}
                     </span>
+                    <button
+                      type="button"
+                      data-testid={`pin-speaker-to-chat-${speaker.id}`}
+                      title="Add Speaker Persona & DSP to Agent Chat Context"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        addContextBlockToActiveChat(
+                          createSpeakerContextBlock([speaker], { pinned: true })
+                        );
+                      }}
+                      className="p-0.5 rounded bg-slate-950 hover:bg-indigo-950/80 border border-slate-800 hover:border-indigo-600/60 text-slate-400 hover:text-indigo-300 cursor-pointer transition-colors"
+                    >
+                      <MessageSquarePlus className="w-3 h-3" />
+                    </button>
                     <button
                       type="button"
                       title="Open Speaker DSP Effect Stack"

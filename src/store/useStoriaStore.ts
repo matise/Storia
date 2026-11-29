@@ -22,6 +22,8 @@ import { createScriptAndCastSlice } from './slices/scriptAndCastSlice';
 import { createDspAndAuditionSlice } from './slices/dspAndAuditionSlice';
 import { createTtsSynthesisSlice } from './slices/ttsSynthesisSlice';
 import { createStableAudioSlice } from './slices/stableAudioSlice';
+import { createAgentWorkspaceSlice } from './slices/agentWorkspaceSlice';
+import { AGENT_COMPARTMENT_ORDER, AgentCompartmentId } from '../types/agent';
 
 export { transientPlaybackRef };
 export type { TransientPlaybackState, ProjectPropertiesPatch, StoriaStoreState };
@@ -53,6 +55,16 @@ export const useStoriaStore = create<StoriaStoreState>((set, get) => {
     singletonHistory,
   };
 
+  const initialActiveConvMap: Partial<Record<AgentCompartmentId, string>> = {};
+  for (const comp of AGENT_COMPARTMENT_ORDER) {
+    const found = (initialProject.agentConversations ?? []).find(
+      (c) => c.compartmentId === comp
+    );
+    if (found) {
+      initialActiveConvMap[comp] = found.id;
+    }
+  }
+
   return {
     project: initialProject,
     projects: initialProjectsLibrary.some((p) => p.id === initialProject.id)
@@ -62,7 +74,13 @@ export const useStoriaStore = create<StoriaStoreState>((set, get) => {
       : [initialProject, ...initialProjectsLibrary],
     appSettings: initialSettings,
     selectedBlockId: initialProject.blocks[0]?.id ?? null,
+    selectedBlockIds: initialProject.blocks[0] ? [initialProject.blocks[0].id] : [],
     selectedTextRange: null,
+    activeCompartmentId: 'studio_director',
+    activeConversationIdByCompartment: initialActiveConvMap,
+    stagedPromptText: '',
+    stagedPromptNonce: 0,
+    activeTasks: [],
     editingSpeakerId: null,
     isApiKeyModalOpen: false,
     isEpisodePropertiesModalOpen: false,
@@ -95,5 +113,6 @@ export const useStoriaStore = create<StoriaStoreState>((set, get) => {
     ...createDspAndAuditionSlice(ctx),
     ...createTtsSynthesisSlice(ctx),
     ...createStableAudioSlice(ctx),
+    ...createAgentWorkspaceSlice(ctx),
   };
 });

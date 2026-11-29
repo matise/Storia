@@ -1,4 +1,15 @@
 export {
+  type GeminiErrorCode,
+  type GeminiTokenUsage,
+  type GeminiCallOptions,
+  type GeminiCallResult,
+  buildGeminiModelUrl,
+  extractGroundingSourcesFromResponse,
+  extractJsonFromGeminiText,
+  callGeminiGenerateContent,
+} from './geminiClient';
+
+export {
   buildDubrovnikAgentInstructions,
   buildGeminiEndpoint,
   stripMarkdownJsonFence,
@@ -20,12 +31,16 @@ export {
 
 export {
   buildFallbackSceneBeats,
+  buildConversationalFlowDirectives,
   generateNextSceneBeats,
 } from './agent/coWriterAgent';
 
 export {
+  DEFAULT_DOCTOR_DIRECTION,
+  describeDoctorDirection,
   buildFallbackDoctorOptions,
   doctorDialogueBlock,
+  doctorDialogueSequence,
 } from './agent/scriptDoctorAgent';
 
 export {
@@ -64,7 +79,32 @@ export {
   buildCreativeDivergencePrompt,
   buildStudioContextSnapshot,
   formatRecentChatHistoryForPrompt,
+  formatConversationHistoryForPrompt,
+  resolvePromptReferences,
+  buildAgentContextEnvelope,
+  createBlocksContextBlock,
+  createSelectionContextBlock,
+  createSpeakerContextBlock,
+  createFullEpisodeContextBlock,
+  createAttachmentContextBlock,
+  createResearchNoteContextBlock,
+  createCustomNoteContextBlock,
 } from './agent/agentContextBuilder';
+
+export {
+  SKILL_REGISTRY,
+  getSkillById,
+  getSkillsForCompartment,
+  resolveSlashCommand,
+  buildSkillCatalogPrompt,
+} from './agent/skills/skillRegistry';
+
+export {
+  type UnifiedAgentTurnOptions,
+  buildUnifiedSystemPrompt,
+  executeDirectorPlanStep,
+  runUnifiedAgentTurn,
+} from './agent/studioDirectorAgent';
 
 export {
   resolveSpeakerFromReference,

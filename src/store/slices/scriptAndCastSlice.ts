@@ -36,6 +36,11 @@ import {
 export type ScriptAndCastSlice = Pick<
   StoriaStoreState,
   | 'selectBlock'
+  | 'toggleBlockSelection'
+  | 'selectBlockRange'
+  | 'selectAllBlocks'
+  | 'clearBlockSelection'
+  | 'setSelectedBlockIds'
   | 'setSelectedTextRange'
   | 'addChatMessage'
   | 'clearChatHistory'
@@ -66,6 +71,7 @@ export function createScriptAndCastSlice({
       const currentRange = get().selectedTextRange;
       set({
         selectedBlockId: blockId,
+        selectedBlockIds: blockId ? [blockId] : [],
         selectedTextRange:
           currentRange && currentRange.blockId === blockId ? currentRange : null,
       });
@@ -78,6 +84,62 @@ export function createScriptAndCastSlice({
             get().project.blocks[idx].startTimeSec ?? 0;
         }
       }
+    },
+
+    toggleBlockSelection: (blockId: string) => {
+      const { selectedBlockIds, selectedBlockId } = get();
+      const exists = selectedBlockIds.includes(blockId);
+      const nextIds = exists
+        ? selectedBlockIds.filter((id) => id !== blockId)
+        : [...selectedBlockIds, blockId];
+      const nextPrimary = exists
+        ? (nextIds[nextIds.length - 1] ?? null)
+        : blockId;
+      set({
+        selectedBlockIds: nextIds,
+        selectedBlockId: nextPrimary ?? selectedBlockId,
+      });
+    },
+
+    selectBlockRange: (targetBlockId: string) => {
+      const { project, selectedBlockId } = get();
+      const blocks = project.blocks;
+      const targetIdx = blocks.findIndex((b) => b.id === targetBlockId);
+      if (targetIdx < 0) return;
+      const anchorIdx = selectedBlockId
+        ? blocks.findIndex((b) => b.id === selectedBlockId)
+        : targetIdx;
+      const start = Math.min(anchorIdx < 0 ? targetIdx : anchorIdx, targetIdx);
+      const end = Math.max(anchorIdx < 0 ? targetIdx : anchorIdx, targetIdx);
+      const rangeIds = blocks.slice(start, end + 1).map((b) => b.id);
+      set({
+        selectedBlockIds: rangeIds,
+        selectedBlockId: targetBlockId,
+      });
+    },
+
+    selectAllBlocks: () => {
+      const blocks = get().project.blocks;
+      set({
+        selectedBlockIds: blocks.map((b) => b.id),
+        selectedBlockId: blocks[0]?.id ?? null,
+      });
+    },
+
+    clearBlockSelection: () => {
+      set({
+        selectedBlockIds: [],
+        selectedTextRange: null,
+      });
+    },
+
+    setSelectedBlockIds: (blockIds: string[]) => {
+      const validSet = new Set(get().project.blocks.map((b) => b.id));
+      const filtered = blockIds.filter((id) => validSet.has(id));
+      set({
+        selectedBlockIds: filtered,
+        selectedBlockId: filtered[filtered.length - 1] ?? get().selectedBlockId,
+      });
     },
 
     setSelectedTextRange: (range: ScriptTextSelection | null) => {

@@ -6,16 +6,21 @@ import {
   CroatianDialect,
   DubrovnikRegister,
   GeminiTextModelId,
+  PersonaResearchRecord,
   ScriptBlock,
   Speaker,
   SupportedLanguage,
 } from '../../types/storia';
+import { CoWriterEnergyPreset } from '../../types/agent';
 import { transformToDubrovnikDialect } from '../../core/dubrovnik/dubrovnikPhonetics';
 import {
   buildDubrovnikAgentInstructions,
-  buildGeminiEndpoint,
   stripMarkdownJsonFence,
 } from './dubrovnikAgentInstructions';
+import {
+  callGeminiGenerateContent,
+  extractJsonFromGeminiText,
+} from '../geminiClient';
 import { extractPodcastTranscriptCandidatesFromInputs } from './podcastTranscriptParser';
 import {
   buildCreativeDivergencePrompt,
@@ -795,6 +800,43 @@ export function buildFallbackSceneBeats(
  * Step 4.2: Co-Writer Structured Scene Beat Generator.
  * Analyzes preceding script blocks, active cast profiles, attached files, and deep research to propose 3 structured scene continuations.
  */
+/**
+ * Anti-robotic dialogue craft & emotional baton-passing directives for Co-Writer.
+ */
+export function buildConversationalFlowDirectives(
+  language: SupportedLanguage,
+  energyPreset: CoWriterEnergyPreset = 'natural_flow'
+): string {
+  const energyGuide: Record<CoWriterEnergyPreset, string> = {
+    natural_flow: 'Natural living conversation — organic breath, responsive listening, subtle emotional shifts.',
+    building_tension: 'Building tension — progressively shorter turns, tighter pauses (150-260ms), rising stakes and suspicion.',
+    intimate_confessional: 'Intimate confessional — close-mic vulnerability, trailing thoughts (...), hesitant pauses (550-900ms).',
+    rapid_banter: 'Rapid banter — overlapping energy, sharp interruptions (—), witty callbacks, snappy 90-180ms pauses.',
+    eerie_stillness: 'Eerie stillness — sparse words, heavy acoustic pauses (700-1200ms), sensory atmosphere between lines.',
+    explosive_clash: 'Explosive clash — high emotional heat, cut-off sentences (—), direct confrontation, zero polite filler.',
+  };
+
+  if (language === 'hr') {
+    return [
+      `ENERGIJA SCENE: ${energyGuide[energyPreset]}`,
+      'PRAVILA ŽIVOG DIJALOGA I PRIJENOSA EMOCIJE (ANTI-ROBOTSKI GOVOR):',
+      '1. PRIJENOS EMOCIONALNE ŠTAFETE: Svaka replika MORA emocionalno reagirati na prethodnu (na ton, prešućenu napetost ili zadnju riječ sugovornika) — NIKADA ne resetiraj razgovor na neutralnu ekspoziciju.',
+      '2. PRIRODNI GOVORNI RITAM: Kombiniraj kratke ubode (2-6 riječi) s dužim emotivnim valovima. Koristi prekidanja (—), zastoje (...), odjeke i podtekst umjesto robotskih monologa.',
+      '3. DINAMIČKI pauseAfterMs: Prilagodi pauze stvarnom ritmu razgovora (90-180ms za prekidanje i brzu razmjenu, 300-450ms za normalan tempo, 650-1100ms za šok ili tešku tišinu).',
+      '4. EVOLUCIJA GLUMAČKIH UPUTA (directorNotes): Svaki blok mora imati specifičnu, živu glumačku uputu koja se mijenja kako scena diše.',
+    ].join('\n');
+  }
+
+  return [
+    `SCENE ENERGY ARC: ${energyGuide[energyPreset]}`,
+    'LIVING DIALOGUE & EMOTIONAL CONTINUITY RULES (ANTI-ROBOTIC CRAFT):',
+    '1. EMOTIONAL BATON-PASSING: Every line MUST physically and emotionally react to the previous speaker’s energy, subtext, or closing phrase — NEVER reset to neutral exposition.',
+    '2. ANTI-ROBOTIC CADENCE: Mix punchy 2-6 word reactions with longer emotional turns. Use natural interruptions (—), hesitant restarts (...), callbacks, and unspoken subtext instead of flat talking-head speeches.',
+    '3. DYNAMIC pauseAfterMs: Vary inter-block timing organically (90-180ms for rapid banter/interruptions, 300-450ms for standard flow, 650-1100ms for stunned silence or emotional weight).',
+    '4. EVOLVING directorNotes: Give each block a distinct, reactive acting cue that tracks the shifting emotional temperature.',
+  ].join('\n');
+}
+
 export async function generateNextSceneBeats(options: {
   precedingBlocks: ScriptBlock[];
   followingBlocks?: ScriptBlock[];
@@ -810,6 +852,8 @@ export async function generateNextSceneBeats(options: {
   modelId?: GeminiTextModelId;
   directionHint?: string;
   attachments?: CoWriterAttachment[];
+  researchNotes?: PersonaResearchRecord[];
+  energyPreset?: CoWriterEnergyPreset;
   deepResearch?: boolean;
   mode?: CoWriterWorkflowMode;
   dialect?: CroatianDialect;
@@ -832,6 +876,8 @@ export async function generateNextSceneBeats(options: {
     modelId = 'gemini-3-flash-preview',
     directionHint,
     attachments,
+    researchNotes = [],
+    energyPreset = 'natural_flow',
     deepResearch = false,
     mode = 'scene_beats',
     dialect,
@@ -1005,6 +1051,20 @@ export async function generateNextSceneBeats(options: {
         }`
       : '';
 
+  const researchInfluencePrompt =
+    researchNotes.length > 0
+      ? `GENERALIZED CHARACTER & WORLD RESEARCH (weave naturally into subtext/details):\n` +
+        researchNotes
+          .slice(0, 3)
+          .map((r) => `- ${r.query}: ${r.objectiveSummary || r.personaResponse}`)
+          .join('\n')
+      : '';
+
+  const conversationalFlowRules = buildConversationalFlowDirectives(
+    language,
+    energyPreset
+  );
+
   const promptText = [
     modeRolePrompt,
     episodeHeader,
@@ -1017,6 +1077,8 @@ export async function generateNextSceneBeats(options: {
       ? `Upcoming Blocks After Selection (bridge smoothly toward these if continuing mid-script):\n${followingLines}`
       : '',
     directionHint ? `Director Hint / Topic Prompt: ${directionHint}` : '',
+    conversationalFlowRules,
+    researchInfluencePrompt,
     recentChatPrompt,
     creativeDivergenceRules,
     attachmentDescriptions,
@@ -1051,29 +1113,21 @@ export async function generateNextSceneBeats(options: {
     }
   }
 
-  const endpoint = buildGeminiEndpoint(modelId, apiKey);
-
-  const requestPayload: Record<string, unknown> = {
-    contents: [{ role: 'user', parts }],
-    generationConfig: {
-      temperature: 0.75,
-      responseMimeType: 'application/json',
-    },
-  };
-
-  if (deepResearch) {
-    requestPayload.tools = [{ googleSearch: {} }];
-  }
-
   try {
-    const response = await fetchImpl(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: abortSignal,
-      body: JSON.stringify(requestPayload),
+    const apiRes = await callGeminiGenerateContent({
+      modelId,
+      apiKey,
+      contents: [{ role: 'user', parts }],
+      generationConfig: {
+        temperature: 0.75,
+        ...(deepResearch ? {} : { responseMimeType: 'application/json' }),
+      },
+      tools: deepResearch ? [{ googleSearch: {} }] : undefined,
+      fetchImpl,
+      abortSignal,
     });
 
-    if (!response.ok) {
+    if (!apiRes.ok || !apiRes.rawText) {
       return buildFallbackSceneBeats(
         speakers,
         language,
@@ -1085,23 +1139,10 @@ export async function generateNextSceneBeats(options: {
       );
     }
 
-    const data = await response.json();
-    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (typeof rawText !== 'string') {
-      return buildFallbackSceneBeats(
-        speakers,
-        language,
-        directionHint,
-        attachments,
-        deepResearch,
-        mode,
-        contextOptions
-      );
-    }
-
-    const rawJson = stripMarkdownJsonFence(rawText);
-    const parsed = JSON.parse(rawJson) as { beats?: unknown[] };
-    if (!Array.isArray(parsed.beats) || parsed.beats.length === 0) {
+    const parsed =
+      extractJsonFromGeminiText<{ beats?: unknown[] }>(apiRes.rawText) ??
+      (JSON.parse(stripMarkdownJsonFence(apiRes.rawText)) as { beats?: unknown[] });
+    if (!parsed || !Array.isArray(parsed.beats) || parsed.beats.length === 0) {
       return buildFallbackSceneBeats(
         speakers,
         language,

@@ -20,6 +20,7 @@ import {
   normalizeCroatianUnicode,
   prepareTextForTts,
 } from '../core/tts/croatianTextNormalizer';
+import { callGeminiGenerateContent } from './geminiClient';
 
 export const DEFAULT_TTS_SAMPLE_RATE = 48000;
 export const GEMINI_NATIVE_TTS_SAMPLE_RATE = 24000;
@@ -502,44 +503,47 @@ export async function synthesizeGeminiAudioWithPeaks({
             .filter(Boolean)
             .join('\n');
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      ttsModel
-    )}:generateContent?key=${encodeURIComponent(trimmedKey)}`;
-
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: abortSignal,
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [{ text: promptText }],
-          },
-        ],
-        generationConfig: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName: normalizeGeminiVoiceName(
-                  speaker?.voice.baseVoice,
-                  speaker?.gender
-                ),
-              },
+    const apiRes = await callGeminiGenerateContent({
+      modelId: ttsModel,
+      apiKey: trimmedKey,
+      contents: [
+        {
+          parts: [{ text: promptText }],
+        },
+      ],
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: {
+              voiceName: normalizeGeminiVoiceName(
+                speaker?.voice.baseVoice,
+                speaker?.gender
+              ),
             },
           },
         },
-      }),
+      },
+      timeoutMs: 60000,
+      maxRetries: 2,
+      abortSignal,
     });
 
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}));
+    if (!apiRes.ok || !apiRes.rawResponse) {
       throw new Error(
-        errorData?.error?.message || `Gemini 2.5 TTS error (${response.status})`
+        apiRes.errorMessage || `Gemini 2.5 TTS error (${apiRes.status || apiRes.errorCode})`
       );
     }
 
-    const result = await response.json();
+    const result = apiRes.rawResponse as {
+      candidates?: Array<{
+        content?: {
+          parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }>;
+        };
+      }>;
+      audioContent?: string;
+      timepoints?: Array<{ markName?: string; timeSeconds?: number }>;
+    };
     const inlineAudioPart = result?.candidates?.[0]?.content?.parts?.find(
       (p: { inlineData?: { data?: string; mimeType?: string } }) => p?.inlineData?.data
     );

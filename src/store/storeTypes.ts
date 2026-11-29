@@ -19,6 +19,15 @@ import {
   SupportedLanguage,
   TtsEngineProvider,
 } from '../types/storia';
+import {
+  AgentCompartmentId,
+  AgentConversation,
+  AgentOperationCard,
+  AgentSkillId,
+  AgentTaskRun,
+  AgentTurnMessage,
+  ChatContextBlock,
+} from '../types/agent';
 import { HistoryManager } from '../core/history/Command';
 import { ProjectStateAccessor } from '../core/history/commands/scriptCommands';
 
@@ -75,7 +84,13 @@ export interface StoriaStoreState {
   projects: Project[];
   appSettings: AppSettings;
   selectedBlockId: string | null;
+  selectedBlockIds: string[];
   selectedTextRange: ScriptTextSelection | null;
+  activeCompartmentId: AgentCompartmentId;
+  activeConversationIdByCompartment: Partial<Record<AgentCompartmentId, string>>;
+  stagedPromptText: string;
+  stagedPromptNonce: number;
+  activeTasks: AgentTaskRun[];
   editingSpeakerId: string | null;
   editingSpeakerInitialTab?: 'voice' | 'dsp' | 'persona';
   isApiKeyModalOpen: boolean;
@@ -111,10 +126,64 @@ export interface StoriaStoreState {
   // UI & Modal Actions
   setUiLanguage: (lang: SupportedLanguage) => void;
   selectBlock: (blockId: string | null) => void;
+  toggleBlockSelection: (blockId: string) => void;
+  selectBlockRange: (targetBlockId: string) => void;
+  selectAllBlocks: () => void;
+  clearBlockSelection: () => void;
+  setSelectedBlockIds: (blockIds: string[]) => void;
   setSelectedTextRange: (range: ScriptTextSelection | null) => void;
   addChatMessage: (message: AgentChatMessage) => void;
   clearChatHistory: (agentMode?: AIAgentMode) => void;
   executeAgentToolActions: (actions: AgentToolAction[]) => AgentToolAction[];
+
+  // Unified Agent Workspace, Compartments, Conversations & Context Blocks
+  setActiveCompartment: (compartmentId: AgentCompartmentId) => void;
+  ensureCompartmentConversations: () => void;
+  createConversation: (compartmentId: AgentCompartmentId, title?: string) => AgentConversation;
+  selectConversation: (compartmentId: AgentCompartmentId, conversationId: string) => void;
+  renameConversation: (conversationId: string, title: string) => void;
+  togglePinConversation: (conversationId: string) => void;
+  deleteConversation: (conversationId: string) => void;
+  clearConversation: (conversationId: string) => void;
+  updateConversationSettings: (
+    conversationId: string,
+    patch: Partial<
+      Pick<
+        AgentConversation,
+        | 'autoSyncSelection'
+        | 'coWriterWorkflowMode'
+        | 'coWriterEnergy'
+        | 'doctorDirection'
+        | 'deepResearchEnabled'
+        | 'targetAdaptationLang'
+        | 'activeSkillIds'
+      >
+    >
+  ) => void;
+  startAgentTask: (task: Omit<AgentTaskRun, 'id' | 'startedAt' | 'status'>) => string;
+  updateAgentTask: (taskId: string, patch: Partial<AgentTaskRun>) => void;
+  finishAgentTask: (taskId: string, status: 'completed' | 'failed' | 'aborted') => void;
+  toggleConversationSkill: (conversationId: string, skillId: AgentSkillId) => void;
+  addContextBlock: (conversationId: string, block: ChatContextBlock) => void;
+  addContextBlockToActiveChat: (block: ChatContextBlock) => void;
+  updateContextBlock: (
+    conversationId: string,
+    blockId: string,
+    patch: Partial<ChatContextBlock>
+  ) => void;
+  removeContextBlock: (conversationId: string, blockId: string) => void;
+  pruneUnpinnedContextBlocks: (conversationId: string) => void;
+  setAutoSyncSelection: (conversationId: string, enabled: boolean) => void;
+  addTurnMessage: (conversationId: string, message: AgentTurnMessage) => void;
+  updateOperationCardStatus: (
+    conversationId: string,
+    messageId: string,
+    cardId: string,
+    status: AgentOperationCard['status'],
+    updatedData?: AgentOperationCard['data']
+  ) => void;
+  stagePromptText: (text: string, mode?: 'append' | 'replace') => void;
+  clearStagedPrompt: () => void;
   openSpeakerModal: (
     speakerId: string | null,
     initialTab?: 'voice' | 'dsp' | 'persona'

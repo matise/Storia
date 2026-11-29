@@ -416,6 +416,16 @@ export interface TranslationDictionary {
   roleMasterClearChatBtn: string;
   roleMasterAppliedToolLabel: string;
   roleMasterUndoActionBtn: string;
+
+  // Unified Skill-Based Agent System & Context Blocks
+  agentCompartmentDirector: string;
+  agentCompartmentCastDsp: string;
+  agentNewConversation: string;
+  agentFilterConversations: string;
+  agentAddContextBlock: string;
+  agentPickSpecificBlocks: string;
+  agentMultiSelectAddContext: string;
+  agentMultiSelectSendPrompt: string;
 }
 
 export const DICTIONARY: Record<SupportedLanguage, TranslationDictionary> = {
@@ -826,6 +836,14 @@ export const DICTIONARY: Record<SupportedLanguage, TranslationDictionary> = {
     roleMasterClearChatBtn: 'Clear Chat',
     roleMasterAppliedToolLabel: 'Tool Applied',
     roleMasterUndoActionBtn: 'Undo',
+    agentCompartmentDirector: 'Director',
+    agentCompartmentCastDsp: 'Cast/DSP',
+    agentNewConversation: 'New',
+    agentFilterConversations: 'Filter conversations...',
+    agentAddContextBlock: 'Add Context Block',
+    agentPickSpecificBlocks: 'Pick Specific Blocks...',
+    agentMultiSelectAddContext: 'Add to Chat Context',
+    agentMultiSelectSendPrompt: 'Send to Prompt',
   },
   hr: {
     appTitle: 'Storia',
@@ -1234,5 +1252,13 @@ export const DICTIONARY: Record<SupportedLanguage, TranslationDictionary> = {
     roleMasterClearChatBtn: 'Očisti razgovor',
     roleMasterAppliedToolLabel: 'Alat izvršen',
     roleMasterUndoActionBtn: 'Poništi',
+    agentCompartmentDirector: 'Redatelj',
+    agentCompartmentCastDsp: 'Glas/DSP',
+    agentNewConversation: 'Novi',
+    agentFilterConversations: 'Pretraži razgovore...',
+    agentAddContextBlock: 'Dodaj blok konteksta',
+    agentPickSpecificBlocks: 'Odaberi pojedinačne blokove...',
+    agentMultiSelectAddContext: 'Dodaj u kontekst chata',
+    agentMultiSelectSendPrompt: 'Pošalji u prompt',
   },
 };

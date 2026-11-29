@@ -314,12 +314,21 @@ export interface GroundingSource {
   title: string;
 }
 
+export interface StoryDirectionSuggestion {
+  id: string;
+  title: string;
+  pitch: string;
+  emotionalShift: string;
+  suggestedPromptForCoWriter: string;
+}
+
 export interface PersonaResearchRecord {
   id: string;
   speakerId: string;
   query: string;
   personaResponse: string; // The answer written strictly in-character
   objectiveSummary?: string; // Raw factual takeaway from search
+  storyDirections?: StoryDirectionSuggestion[]; // Actionable dramatic hooks grounded in research
   sources: GroundingSource[]; // Verified citations from Google Search grounding
   modelUsed?: GeminiTextModelId;
   timestamp: number;
@@ -392,10 +401,16 @@ export type AgentToolType =
   | 'insert_blocks'
   | 'split_block'
   | 'delete_block'
+  | 'batch_delete_blocks'
   | 'move_block'
   | 'batch_update_blocks'
+  | 'create_speaker'
   | 'update_speaker'
-  | 'update_episode_metadata';
+  | 'update_speaker_dsp'
+  | 'update_episode_metadata'
+  | 'load_full_episode'
+  | 'add_research_note'
+  | 'invoke_skill';
 
 export interface AgentToolAction {
   id: string;
@@ -604,7 +619,8 @@ export interface Project {
   blocks: ScriptBlock[];
   auxBusses?: AuxBusConfig[]; // Modular Aux Send Busses & Effect Stacks
   researchNotebook?: PersonaResearchRecord[];
-  chatHistory?: AgentChatMessage[]; // Persistent multi-turn Role-Master Studio Chat history
+  chatHistory?: AgentChatMessage[]; // Legacy flat Role-Master chat history (migrated to agentConversations)
+  agentConversations?: import('./agent').AgentConversation[]; // Compartmentalized agent conversations & context blocks
   createdAt: number;
   updatedAt: number;
   metadata?: {
@@ -623,3 +639,5 @@ export interface AppSettings {
   audioBufferSize: 128 | 256 | 512;
   globalApiKey?: string; // Stored in localStorage or encrypted IndexedDB
 }
+
+export * from './agent';

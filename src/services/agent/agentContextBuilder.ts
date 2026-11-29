@@ -4,12 +4,21 @@ import {
   CoWriterAttachment,
   CroatianDialect,
   DubrovnikRegister,
+  PersonaResearchRecord,
   Project,
   ScriptBlock,
   ScriptTextSelection,
   Speaker,
   SupportedLanguage,
 } from '../../types/storia';
+import {
+  AgentCompartmentId,
+  AgentContextEnvelope,
+  AgentConversation,
+  AgentTurnMessage,
+  ChatContextBlock,
+  estimateContextTokens,
+} from '../../types/agent';
 
 export type DetectedStoryTone =
   | 'comedy_satire'
@@ -372,4 +381,542 @@ export function formatRecentChatHistoryForPrompt(
       })
       .join('\n')
   );
+}
+
+/**
+ * Factory helpers for creating modular ChatContextBlocks from Studio UI selections.
+ */
+export function createBlocksContextBlock(
+  blocks: ScriptBlock[],
+  options?: { pinned?: boolean; autoSynced?: boolean; includeFullText?: boolean }
+): ChatContextBlock {
+  const sorted = [...blocks].sort((a, b) => a.order - b.order);
+  const nums = sorted.map((b) => `#${b.order + 1}`);
+  const label =
+    nums.length === 1
+      ? `Block ${nums[0]}`
+      : nums.length <= 3
+        ? `Blocks ${nums.join(', ')}`
+        : `Blocks ${nums[0]}–${nums[nums.length - 1]} (${nums.length})`;
+  const textPayload = sorted.map((b) => b.text).join('\n');
+  return {
+    id: `ctx_blks_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    type: 'script_blocks',
+    label,
+    enabled: true,
+    pinned: options?.pinned ?? true,
+    autoSynced: options?.autoSynced ?? false,
+    tokenEstimate: estimateContextTokens(textPayload) + sorted.length * 8,
+    payload: {
+      blockIds: sorted.map((b) => b.id),
+      includeFullText: options?.includeFullText ?? true,
+    },
+    createdAt: Date.now(),
+  };
+}
+
+export function createSelectionContextBlock(
+  selection: ScriptTextSelection,
+  blockOrderOneBased?: number,
+  options?: { pinned?: boolean; autoSynced?: boolean }
+): ChatContextBlock {
+  const snippet = selection.selectedText.trim();
+  const shortSnippet = snippet.length > 28 ? `${snippet.slice(0, 28)}…` : snippet;
+  return {
+    id: `ctx_sel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    type: 'text_selection',
+    label: blockOrderOneBased
+      ? `Quote #${blockOrderOneBased}: "${shortSnippet}"`
+      : `Quote: "${shortSnippet}"`,
+    enabled: true,
+    pinned: options?.pinned ?? false,
+    autoSynced: options?.autoSynced ?? false,
+    tokenEstimate: estimateContextTokens(snippet) + 12,
+    payload: { selection },
+    createdAt: Date.now(),
+  };
+}
+
+export function createSpeakerContextBlock(
+  speakers: Speaker[],
+  options?: { pinned?: boolean }
+): ChatContextBlock {
+  const names = speakers.map((s) => s.name);
+  const label =
+    names.length === 1 ? `Speaker: ${names[0]}` : `Speakers: ${names.join(', ')}`;
+  const raw = speakers
+    .map((s) => `${s.name} ${s.personaPrompt} ${s.actingNotes} ${s.voice.stylePrompt}`)
+    .join('\n');
+  return {
+    id: `ctx_spk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    type: 'speaker_profile',
+    label,
+    enabled: true,
+    pinned: options?.pinned ?? true,
+    tokenEstimate: estimateContextTokens(raw) + 20,
+    payload: {
+      speakerIds: speakers.map((s) => s.id),
+    },
+    createdAt: Date.now(),
+  };
+}
+
+export function createFullEpisodeContextBlock(project: Project): ChatContextBlock {
+  const raw = [
+    project.title,
+    project.description,
+    ...project.blocks.map((b) => b.text),
+  ].join('\n');
+  return {
+    id: `ctx_ep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    type: 'full_episode',
+    label: `Full Episode (${project.blocks.length} blocks)`,
+    enabled: true,
+    pinned: true,
+    tokenEstimate: estimateContextTokens(raw) + 40,
+    payload: { includeFullText: true },
+    createdAt: Date.now(),
+  };
+}
+
+export function createAttachmentContextBlock(
+  attachment: CoWriterAttachment
+): ChatContextBlock {
+  const tokenEstimate = attachment.textContent
+    ? estimateContextTokens(attachment.textContent.slice(0, 12000))
+    : Math.max(64, Math.round(attachment.sizeBytes / 1024));
+  return {
+    id: `ctx_att_${attachment.id}`,
+    type: 'attachment',
+    label: attachment.name,
+    enabled: true,
+    pinned: true,
+    tokenEstimate,
+    payload: { attachment },
+    createdAt: Date.now(),
+  };
+}
+
+export function createResearchNoteContextBlock(
+  record: PersonaResearchRecord
+): ChatContextBlock {
+  const shortQuery =
+    record.query.length > 32 ? `${record.query.slice(0, 32)}…` : record.query;
+  return {
+    id: `ctx_res_${record.id}`,
+    type: 'research_note',
+    label: `Research: ${shortQuery}`,
+    enabled: true,
+    pinned: true,
+    tokenEstimate: estimateContextTokens(
+      `${record.query} ${record.personaResponse} ${record.objectiveSummary ?? ''}`
+    ),
+    payload: { researchRecordId: record.id },
+    createdAt: Date.now(),
+  };
+}
+
+export function createCustomNoteContextBlock(
+  label: string,
+  noteText: string
+): ChatContextBlock {
+  return {
+    id: `ctx_note_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    type: 'custom_note',
+    label: label.trim() || 'Studio Note',
+    enabled: true,
+    pinned: true,
+    tokenEstimate: estimateContextTokens(noteText),
+    payload: { noteText: noteText.trim() },
+    createdAt: Date.now(),
+  };
+}
+
+export function formatConversationHistoryForPrompt(
+  messages: AgentTurnMessage[] | undefined,
+  maxMessages = 10
+): string {
+  if (!messages || messages.length === 0) return '';
+  const recent = messages.slice(-maxMessages);
+  return (
+    `CONVERSATION HISTORY (${recent.length} turns):\n` +
+    recent
+      .map((m) => {
+        const who = m.role === 'user' ? 'USER' : `ASSISTANT[${m.compartmentId}]`;
+        const skills =
+          m.invokedSkills && m.invokedSkills.length > 0
+            ? ` (skills: ${m.invokedSkills.join(', ')})`
+            : '';
+        const tools =
+          m.toolActions && m.toolActions.length > 0
+            ? ` [Tools: ${m.toolActions.map((t) => t.summary).join('; ')}]`
+            : '';
+        return `${who}${skills}: ${m.content}${tools}`;
+      })
+      .join('\n')
+  );
+}
+
+export interface ResolvedPromptReferences {
+  blockIds: string[];
+  speakerIds: string[];
+  includeFullEpisode: boolean;
+  labels: string[];
+}
+
+/**
+ * Parses structured `@` context references (`@#3`, `@#2-5`, `@SpeakerName`, `@episode`)
+ * from a user prompt so chat references cleanly bind into the AgentContextEnvelope.
+ */
+export function resolvePromptReferences(
+  promptText: string,
+  project: Project
+): ResolvedPromptReferences {
+  const blockIdSet = new Set<string>();
+  const speakerIdSet = new Set<string>();
+  const labels: string[] = [];
+  let includeFullEpisode = false;
+
+  if (!promptText || !promptText.includes('@')) {
+    return { blockIds: [], speakerIds: [], includeFullEpisode: false, labels: [] };
+  }
+
+  // 1. @episode / @epizoda
+  if (/@(?:episode|epizoda|full[_-]?episode)\b/i.test(promptText)) {
+    includeFullEpisode = true;
+    labels.push('@episode');
+  }
+
+  // 2. Block ranges: @#2-5 or @#2–5
+  const rangeRegex = /@#(\d+)\s*[-–]\s*#?(\d+)/g;
+  let rangeMatch: RegExpExecArray | null;
+  while ((rangeMatch = rangeRegex.exec(promptText)) !== null) {
+    const start = Math.max(1, parseInt(rangeMatch[1], 10));
+    const end = Math.min(project.blocks.length, parseInt(rangeMatch[2], 10));
+    const lo = Math.min(start, end);
+    const hi = Math.max(start, end);
+    for (let n = lo; n <= hi; n++) {
+      const blk = project.blocks[n - 1];
+      if (blk) blockIdSet.add(blk.id);
+    }
+    labels.push(`@#${lo}-${hi}`);
+  }
+
+  // 3. Single block refs: @#3
+  const singleRegex = /@#(\d+)(?!\s*[-–])/g;
+  let singleMatch: RegExpExecArray | null;
+  while ((singleMatch = singleRegex.exec(promptText)) !== null) {
+    const num = parseInt(singleMatch[1], 10);
+    const blk = project.blocks[num - 1];
+    if (blk) {
+      blockIdSet.add(blk.id);
+      const tag = `@#${num}`;
+      if (!labels.includes(tag)) labels.push(tag);
+    }
+  }
+
+  // 4. Speaker refs: @Mara, @Foxy, etc.
+  const lowerPrompt = promptText.toLowerCase();
+  for (const spk of project.speakers) {
+    const nameLower = spk.name.toLowerCase();
+    const firstWord = nameLower.split(/\s+/)[0];
+    if (
+      lowerPrompt.includes(`@${nameLower}`) ||
+      (firstWord.length >= 2 && lowerPrompt.includes(`@${firstWord}`))
+    ) {
+      speakerIdSet.add(spk.id);
+      labels.push(`@${spk.name}`);
+    }
+  }
+
+  return {
+    blockIds: Array.from(blockIdSet),
+    speakerIds: Array.from(speakerIdSet),
+    includeFullEpisode,
+    labels,
+  };
+}
+
+/**
+ * Builds the Unified AgentContextEnvelope from explicit ChatContextBlocks,
+ * resolved `@` prompt references, optional live UI selection, surrounding neighbor blocks,
+ * generalized Research Notebook context, and a whole-dataset Episode Index.
+ */
+export function buildAgentContextEnvelope(options: {
+  project: Project;
+  compartmentId: AgentCompartmentId;
+  conversation: AgentConversation;
+  selectedBlockId?: string | null;
+  selectedBlockIds?: string[];
+  selectedTextRange?: ScriptTextSelection | null;
+  promptText?: string;
+  extraContextBlocks?: ChatContextBlock[];
+}): AgentContextEnvelope {
+  const {
+    project,
+    compartmentId,
+    conversation,
+    selectedBlockId = null,
+    selectedBlockIds = [],
+    selectedTextRange = null,
+    promptText = '',
+    extraContextBlocks = [],
+  } = options;
+
+  const allBlocks = project.blocks ?? [];
+  const allSpeakers = project.speakers ?? [];
+  const language = project.defaultLanguage ?? 'hr';
+  const dialect = project.dialect ?? 'standard';
+  const dubrovnikRegister = project.dubrovnikRegister ?? 'contemporary';
+
+  const enabledBlocks = [
+    ...conversation.contextBlocks.filter((b) => b.enabled),
+    ...extraContextBlocks.filter((b) => b.enabled),
+  ];
+
+  // Collect explicit block IDs from enabled script_blocks context blocks
+  const explicitBlockIdSet = new Set<string>();
+  let includeFullEpisode = false;
+  let explicitSelection: ScriptTextSelection | null = null;
+  const focusedSpeakerIdSet = new Set<string>();
+  const attachments: CoWriterAttachment[] = [];
+  const researchNotes: PersonaResearchRecord[] = [];
+  const customNotes: string[] = [];
+
+  for (const ctxBlk of enabledBlocks) {
+    switch (ctxBlk.type) {
+      case 'full_episode':
+        includeFullEpisode = true;
+        break;
+      case 'script_blocks':
+        for (const id of ctxBlk.payload.blockIds ?? []) {
+          explicitBlockIdSet.add(id);
+        }
+        break;
+      case 'text_selection':
+        if (ctxBlk.payload.selection) {
+          explicitSelection = ctxBlk.payload.selection;
+          explicitBlockIdSet.add(ctxBlk.payload.selection.blockId);
+        }
+        break;
+      case 'speaker_profile':
+        for (const sid of ctxBlk.payload.speakerIds ?? []) {
+          focusedSpeakerIdSet.add(sid);
+        }
+        break;
+      case 'attachment':
+        if (ctxBlk.payload.attachment) {
+          attachments.push(ctxBlk.payload.attachment);
+        }
+        break;
+      case 'research_note':
+        if (ctxBlk.payload.researchRecordId) {
+          const found = (project.researchNotebook ?? []).find(
+            (r) => r.id === ctxBlk.payload.researchRecordId
+          );
+          if (found) researchNotes.push(found);
+        }
+        break;
+      case 'custom_note':
+        if (ctxBlk.payload.noteText?.trim()) {
+          customNotes.push(`[${ctxBlk.label}]: ${ctxBlk.payload.noteText.trim()}`);
+        }
+        break;
+    }
+  }
+
+  // Merge structured @references parsed from promptText
+  const promptRefs = resolvePromptReferences(promptText, project);
+  if (promptRefs.includeFullEpisode) {
+    includeFullEpisode = true;
+  }
+  for (const id of promptRefs.blockIds) {
+    explicitBlockIdSet.add(id);
+  }
+  for (const sid of promptRefs.speakerIds) {
+    focusedSpeakerIdSet.add(sid);
+  }
+
+  // Merge live UI selection if autoSyncSelection is enabled
+  if (conversation.autoSyncSelection) {
+    if (selectedBlockIds.length > 0) {
+      for (const id of selectedBlockIds) {
+        explicitBlockIdSet.add(id);
+      }
+    } else if (selectedBlockId) {
+      explicitBlockIdSet.add(selectedBlockId);
+    }
+    if (!explicitSelection && selectedTextRange?.selectedText?.trim()) {
+      explicitSelection = selectedTextRange;
+      explicitBlockIdSet.add(selectedTextRange.blockId);
+    }
+  }
+
+  const selectedBlocks = allBlocks.filter((b) => explicitBlockIdSet.has(b.id));
+  const primaryBlock =
+    (selectedBlockId ? allBlocks.find((b) => b.id === selectedBlockId) : undefined) ??
+    selectedBlocks[0] ??
+    allBlocks[0];
+  const activeBlockIndex = primaryBlock
+    ? allBlocks.findIndex((b) => b.id === primaryBlock.id)
+    : -1;
+
+  // Compute surrounding neighbor window strictly before earliest selected block & after latest selected block
+  const selectedIndices = selectedBlocks
+    .map((b) => allBlocks.findIndex((ab) => ab.id === b.id))
+    .filter((i) => i >= 0);
+  const firstSelIdx =
+    selectedIndices.length > 0 ? Math.min(...selectedIndices) : activeBlockIndex;
+  const lastSelIdx =
+    selectedIndices.length > 0 ? Math.max(...selectedIndices) : activeBlockIndex;
+
+  const beforeNeighbors =
+    firstSelIdx > 0
+      ? allBlocks.slice(Math.max(0, firstSelIdx - 3), firstSelIdx)
+      : [];
+  const afterNeighbors =
+    lastSelIdx >= 0 && lastSelIdx + 1 < allBlocks.length
+      ? allBlocks.slice(lastSelIdx + 1, lastSelIdx + 4)
+      : [];
+
+  // Generalized multi-source awareness: automatically include recent Research Notebook entries
+  // so Co-Writer, Doctor, and Director all benefit from character research findings.
+  const seenResearchIds = new Set(researchNotes.map((r) => r.id));
+  for (const rec of (project.researchNotebook ?? []).slice(0, 3)) {
+    if (!seenResearchIds.has(rec.id)) {
+      researchNotes.push(rec);
+      seenResearchIds.add(rec.id);
+    }
+  }
+
+  const focusedSpeakers =
+    focusedSpeakerIdSet.size > 0
+      ? allSpeakers.filter((s) => focusedSpeakerIdSet.has(s.id))
+      : primaryBlock?.speakerId
+        ? allSpeakers.filter((s) => s.id === primaryBlock.speakerId)
+        : allSpeakers.slice(0, 2);
+
+  // Build whole-dataset Episode Index (always visible to Studio Director & all Skills)
+  const formatLine = (b: ScriptBlock, full: boolean) => {
+    const spkName =
+      allSpeakers.find((s) => s.id === b.speakerId)?.name ?? b.type.toUpperCase();
+    const notes = b.directorNotes ? ` (${b.directorNotes})` : '';
+    const marker = explicitBlockIdSet.has(b.id) ? '[SELECTED] ' : '';
+    const snippet =
+      full || b.text.length <= 120 ? b.text : `${b.text.slice(0, 117)}...`;
+    return `${marker}#${b.order + 1} (id:${b.id}) [${b.type}] ${spkName}${notes}: "${snippet}"`;
+  };
+
+  const showFullDataset = includeFullEpisode || allBlocks.length <= 16;
+  const episodeIndexSummary = [
+    `EPISODE DATASET: "${project.title}" | Genre: ${project.metadata?.genre ?? 'Audio Drama'} | Lang: ${language.toUpperCase()}${dialect === 'dubrovnik' ? ` (Dubrovnik / ${dubrovnikRegister})` : ''} | Blocks: ${allBlocks.length}`,
+    project.description ? `SYNOPSIS: ${project.description}` : '',
+    `CAST (${allSpeakers.length}):`,
+    ...allSpeakers.map(
+      (s) =>
+        `- ${s.id} | ${s.name} (${s.gender}, ${s.age}, Voice: ${s.voice.baseVoice}, Rate: ${s.voice.speakingRate}x): ${s.personaPrompt} | Acting: ${s.actingNotes}`
+    ),
+    `SCRIPT INDEX (${showFullDataset ? 'FULL' : 'COMPACT'}):`,
+    ...allBlocks.map((b) => formatLine(b, showFullDataset)),
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const focusedSections: string[] = [episodeIndexSummary];
+
+  if (selectedBlocks.length > 0 && !showFullDataset) {
+    focusedSections.push(
+      `FOCUSED / SELECTED BLOCKS (${selectedBlocks.length}):\n` +
+        selectedBlocks.map((b) => formatLine(b, true)).join('\n')
+    );
+  }
+
+  if (explicitSelection) {
+    focusedSections.push(
+      `HIGHLIGHTED TEXT SELECTION (block ${explicitSelection.blockId}, offsets ${explicitSelection.startOffset}..${explicitSelection.endOffset}): "${explicitSelection.selectedText}"`
+    );
+  }
+
+  if (focusedSpeakerIdSet.size > 0) {
+    focusedSections.push(
+      `PINNED SPEAKER CONTEXT:\n` +
+        focusedSpeakers
+          .map(
+            (s) =>
+              `- ${s.name} (${s.id}): style="${s.voice.stylePrompt}", persona="${s.personaPrompt}", DSP=${(s.voice.acoustics.effectStack ?? []).map((e) => e.type).join('+') || 'default'}`
+          )
+          .join('\n')
+    );
+  }
+
+  if (beforeNeighbors.length > 0 || afterNeighbors.length > 0) {
+    focusedSections.push(
+      [
+        'SURROUNDING SCENE NEIGHBORS (for emotional flow & handoff continuity):',
+        beforeNeighbors.length > 0
+          ? `BEFORE SELECTION:\n${beforeNeighbors.map((b) => formatLine(b, true)).join('\n')}`
+          : '',
+        afterNeighbors.length > 0
+          ? `AFTER SELECTION:\n${afterNeighbors.map((b) => formatLine(b, true)).join('\n')}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    );
+  }
+
+  if (researchNotes.length > 0) {
+    focusedSections.push(
+      `GENERALIZED RESEARCH & WORLD NOTES:\n` +
+        researchNotes
+          .map((r) => `- Q: "${r.query}" -> ${r.personaResponse}${r.objectiveSummary ? ` [Facts: ${r.objectiveSummary}]` : ''}`)
+          .join('\n')
+    );
+  }
+
+  if (attachments.length > 0) {
+    focusedSections.push(
+      `ATTACHED DOCUMENTS (${attachments.length}):\n` +
+        attachments
+          .map(
+            (a) =>
+              `- ${a.name} (${a.mimeType})${a.textContent ? `:\n${a.textContent.slice(0, 2500)}` : ' [binary/image]'}`
+          )
+          .join('\n')
+    );
+  }
+
+  if (customNotes.length > 0) {
+    focusedSections.push(`CUSTOM STUDIO NOTES:\n${customNotes.join('\n')}`);
+  }
+
+  const formattedContextPrompt = focusedSections.join('\n\n');
+  const totalContextTokens =
+    enabledBlocks.reduce((acc, b) => acc + b.tokenEstimate, 0) +
+    estimateContextTokens(episodeIndexSummary);
+
+  return {
+    project,
+    compartmentId,
+    conversation,
+    language,
+    dialect,
+    dubrovnikRegister,
+    activeBlock: primaryBlock,
+    activeBlockIndex,
+    selectedBlocks,
+    beforeNeighbors,
+    afterNeighbors,
+    resolvedReferenceLabels: promptRefs.labels,
+    selectedTextRange: explicitSelection,
+    focusedSpeakers,
+    attachments,
+    researchNotes,
+    customNotes,
+    includeFullEpisode,
+    enabledContextBlocks: enabledBlocks,
+    totalContextTokens,
+    episodeIndexSummary,
+    formattedContextPrompt,
+  };
 }

@@ -77,6 +77,7 @@ describe('Phase 4.4 & 4.5: Bilingual Cultural Adapter & AgentDock Gemini Model P
     );
 
     // 2. Test Tab 1: Persona Research + Insert as Dialogue Line
+    fireEvent.click(screen.getByTestId('tab-persona-research'));
     const runResearchBtn = screen.getByTestId('run-persona-research-btn');
     fireEvent.click(runResearchBtn);
 

@@ -5,6 +5,13 @@ import {
   normalizeGeminiVoiceName,
 } from '../types/storia';
 import {
+  AGENT_COMPARTMENT_ORDER,
+  AgentConversation,
+  AgentTurnMessage,
+  createDefaultConversation,
+  legacyModeToCompartment,
+} from '../types/agent';
+import {
   createInitialProjectLibrary,
 } from '../i18n/sampleProject';
 import { recalculateProjectTimeline } from '../core/pacing/pacingCalculator';
@@ -12,6 +19,44 @@ import { recalculateProjectTimeline } from '../core/pacing/pacingCalculator';
 export const PROJECT_STORAGE_KEY = 'storia_active_project_v1';
 export const PROJECTS_LIBRARY_STORAGE_KEY = 'storia_projects_library_v1';
 export const SETTINGS_STORAGE_KEY = 'storia_app_settings_v1';
+
+export function migrateOrHydrateAgentConversations(parsed: Project): AgentConversation[] {
+  const existing = Array.isArray(parsed.agentConversations)
+    ? parsed.agentConversations
+    : [];
+  const next: AgentConversation[] = [...existing];
+
+  // Ensure every compartment has at least one conversation
+  for (const comp of AGENT_COMPARTMENT_ORDER) {
+    if (!next.some((c) => c.compartmentId === comp)) {
+      next.push(createDefaultConversation(comp, parsed.defaultLanguage ?? 'hr'));
+    }
+  }
+
+  // Migrate legacy flat chatHistory into compartment conversations when no messages exist yet
+  const legacyHistory = Array.isArray(parsed.chatHistory) ? parsed.chatHistory : [];
+  if (existing.length === 0 && legacyHistory.length > 0) {
+    for (const legacyMsg of legacyHistory) {
+      const compId = legacyModeToCompartment(legacyMsg.agentMode);
+      const targetConv = next.find((c) => c.compartmentId === compId);
+      if (targetConv) {
+        const migrated: AgentTurnMessage = {
+          id: legacyMsg.id,
+          role: legacyMsg.role,
+          compartmentId: compId,
+          content: legacyMsg.content,
+          timestamp: legacyMsg.timestamp,
+          toolActions: legacyMsg.toolActions,
+          sources: legacyMsg.sources,
+        };
+        targetConv.messages.push(migrated);
+        targetConv.updatedAt = Math.max(targetConv.updatedAt, legacyMsg.timestamp);
+      }
+    }
+  }
+
+  return next;
+}
 
 export function hydrateProjectTimeline(parsed: Project): Project {
   const sanitizedSpeakers = Array.isArray(parsed.speakers)
@@ -33,7 +78,14 @@ export function hydrateProjectTimeline(parsed: Project): Project {
     parsed.auxBusses && parsed.auxBusses.length > 0
       ? parsed.auxBusses
       : [createDefaultMainAuxBus()];
-  return { ...parsed, speakers: sanitizedSpeakers, blocks, auxBusses };
+  const agentConversations = migrateOrHydrateAgentConversations(parsed);
+  return {
+    ...parsed,
+    speakers: sanitizedSpeakers,
+    blocks,
+    auxBusses,
+    agentConversations,
+  };
 }
 
 export function loadInitialProjectsLibrary(): Project[] {
@@ -125,10 +177,40 @@ export function loadInitialSettings(defaultProjectId: string): AppSettings {
   };
 }
 
+function sanitizeContextBlocksForStorage(
+  blocks: import('../types/agent').ChatContextBlock[] | undefined
+): import('../types/agent').ChatContextBlock[] | undefined {
+  if (!Array.isArray(blocks)) return blocks;
+  return blocks.map((blk) => {
+    if (blk.type !== 'attachment' || !blk.payload.attachment) return blk;
+    const { dataUrl: _omitDataUrl, textContent, ...restAtt } = blk.payload.attachment;
+    return {
+      ...blk,
+      payload: {
+        ...blk.payload,
+        attachment: {
+          ...restAtt,
+          textContent: textContent ? textContent.slice(0, 8000) : undefined,
+        },
+      },
+    };
+  });
+}
+
 export function stripPeaksForStorage(project: Project): Project {
   return {
     ...project,
     blocks: project.blocks.map(({ waveformPeaks: _wp, ...rest }) => rest),
+    agentConversations: project.agentConversations?.map((conv) => ({
+      ...conv,
+      contextBlocks: sanitizeContextBlocksForStorage(conv.contextBlocks) ?? [],
+      messages: conv.messages.map((m) => ({
+        ...m,
+        attachedContextBlocks: sanitizeContextBlocksForStorage(
+          m.attachedContextBlocks
+        ),
+      })),
+    })),
   };
 }
 

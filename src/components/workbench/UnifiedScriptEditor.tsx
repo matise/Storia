@@ -7,6 +7,7 @@ import {
 } from '../../core/pacing/wordTimingMapper';
 import { useTranslation } from '../../i18n/useTranslation';
 import { useStoriaStore } from '../../store/useStoriaStore';
+import { createSelectionContextBlock } from '../../services/agent/agentContextBuilder';
 
 export interface UnifiedScriptEditorProps {
   blockId: string;
@@ -40,6 +41,13 @@ export const UnifiedScriptEditor: React.FC<UnifiedScriptEditorProps> = ({
   const { t } = useTranslation();
   const setSelectedTextRange = useStoriaStore((s) => s.setSelectedTextRange);
   const selectedTextRange = useStoriaStore((s) => s.selectedTextRange);
+  const addContextBlockToActiveChat = useStoriaStore(
+    (s) => s.addContextBlockToActiveChat
+  );
+  const stagePromptText = useStoriaStore((s) => s.stagePromptText);
+  const blockOrder = useStoriaStore(
+    (s) => (s.project.blocks.find((b) => b.id === blockId)?.order ?? 0) + 1
+  );
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const [forceEditMode, setForceEditMode] = React.useState(false);
 
@@ -195,25 +203,69 @@ export const UnifiedScriptEditor: React.FC<UnifiedScriptEditorProps> = ({
         </>
       ) : (
         /* 2. Idle / Edit Mode: High-Fidelity Textarea with Uniform Sizing */
-        <textarea
-          ref={textareaRef}
-          data-testid={`unified-editor-textarea-${blockId}`}
-          rows={2}
-          value={text}
-          disabled={disabled}
-          onChange={(e) => onChangeText(e.target.value)}
-          onSelect={(e) => handleTextareaSelectionSync(e.currentTarget)}
-          onMouseUp={(e) => handleTextareaSelectionSync(e.currentTarget)}
-          onKeyUp={(e) => handleTextareaSelectionSync(e.currentTarget)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-              e.preventDefault();
-              onAddNextBlock?.();
-            }
-          }}
-          placeholder={placeholder}
-          className="w-full rounded-lg bg-slate-950/70 border border-slate-800/80 focus:border-indigo-500/70 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none resize-y leading-relaxed transition-colors font-sans"
-        />
+        <div className="relative">
+          {selectedTextRange &&
+            selectedTextRange.blockId === blockId &&
+            selectedTextRange.selectedText.trim().length > 0 && (
+              <div className="absolute right-1.5 top-1.5 z-10 flex items-center gap-1 bg-slate-900/95 border border-indigo-500/60 rounded px-1.5 py-0.5 shadow-md">
+                <button
+                  type="button"
+                  data-testid={`editor-pin-quote-btn-${blockId}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    addContextBlockToActiveChat(
+                      createSelectionContextBlock(selectedTextRange, blockOrder, {
+                        pinned: true,
+                      })
+                    );
+                  }}
+                  className="text-[10px] font-mono text-indigo-200 hover:text-white cursor-pointer"
+                  title="Pin highlighted quote to Agent Chat context"
+                >
+                  + Context
+                </button>
+                <span className="text-slate-600">|</span>
+                <button
+                  type="button"
+                  data-testid={`editor-ask-quote-btn-${blockId}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    addContextBlockToActiveChat(
+                      createSelectionContextBlock(selectedTextRange, blockOrder, {
+                        pinned: true,
+                      })
+                    );
+                    stagePromptText(`"${selectedTextRange.selectedText}" `, 'append');
+                  }}
+                  className="text-[10px] font-mono text-emerald-300 hover:text-emerald-200 cursor-pointer"
+                  title="Quote selection in Agent Chat prompt"
+                >
+                  Ask AI
+                </button>
+              </div>
+            )}
+          <textarea
+            ref={textareaRef}
+            data-testid={`unified-editor-textarea-${blockId}`}
+            rows={2}
+            value={text}
+            disabled={disabled}
+            onChange={(e) => onChangeText(e.target.value)}
+            onSelect={(e) => handleTextareaSelectionSync(e.currentTarget)}
+            onMouseUp={(e) => handleTextareaSelectionSync(e.currentTarget)}
+            onKeyUp={(e) => handleTextareaSelectionSync(e.currentTarget)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                onAddNextBlock?.();
+              }
+            }}
+            placeholder={placeholder}
+            className="w-full rounded-lg bg-slate-950/70 border border-slate-800/80 focus:border-indigo-500/70 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:outline-none resize-y leading-relaxed transition-colors font-sans"
+          />
+        </div>
       )}
     </div>
   );

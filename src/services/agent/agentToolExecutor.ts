@@ -1,15 +1,20 @@
 import {
   AgentToolAction,
+  AudioEffectConfig,
   BlockType,
   CoWriterBeatBlockDraft,
+  CoWriterBeatCandidate,
   CroatianDialect,
   DubrovnikRegister,
   normalizeGeminiVoiceName,
+  PersonaResearchRecord,
   ScriptBlock,
   Speaker,
   SupportedLanguage,
 } from '../../types/storia';
 import { StoriaStoreState } from '../../store/storeTypes';
+import { getSkillById } from './skills/skillRegistry';
+import { AgentSkillId } from '../../types/agent';
 
 /**
  * Resolves a speaker reference (id, exact name, partial name, or 1-based index like "Speaker 1" / "Voditelj 2")
@@ -77,7 +82,7 @@ export function resolveTargetBlock(
 }
 
 /**
- * Executes a list of AgentToolAction objects against the Storia store (backed by Undo/Redo HistoryManager).
+ * Executes a list of AgentToolAction objects against the Storia store (backed by atomic CompositeCommand Undo/Redo).
  * Returns the updated list of actions with `applied: true` and resolved target IDs.
  */
 export function executeStudioToolActions(
@@ -85,14 +90,21 @@ export function executeStudioToolActions(
   actions: AgentToolAction[]
 ): AgentToolAction[] {
   const executed: AgentToolAction[] = [];
+  if (actions.length === 0) return executed;
 
-  for (const action of actions) {
-    const state = getStore();
-    const { project, selectedBlockId, selectedTextRange } = state;
-    const payload = action.payload ?? {};
+  const groupDescription =
+    actions.length === 1
+      ? actions[0].summary || `Agent tool: ${actions[0].tool}`
+      : `Agent batch (${actions.length} operations)`;
 
-    try {
-      switch (action.tool) {
+  const runAll = () => {
+    for (const action of actions) {
+      const state = getStore();
+      const { project, selectedBlockId, selectedTextRange } = state;
+      const payload = action.payload ?? {};
+
+      try {
+        switch (action.tool) {
         case 'update_block': {
           const target = resolveTargetBlock(
             project.blocks,
@@ -392,6 +404,9 @@ export function executeStudioToolActions(
               if (typeof u.directorNotes === 'string') {
                 patch.directorNotes = u.directorNotes.trim();
               }
+              if (typeof u.pauseAfterMs === 'number') {
+                patch.pauseAfterMs = Math.max(50, Math.min(5000, Math.round(u.pauseAfterMs)));
+              }
               getStore().updateBlock(blk.id, patch);
             }
           }
@@ -491,11 +506,140 @@ export function executeStudioToolActions(
           });
           break;
         }
+
+        case 'batch_delete_blocks': {
+          const ids = Array.isArray(payload.blockIds)
+            ? (payload.blockIds as string[])
+            : [];
+          for (const id of ids) {
+            if (getStore().project.blocks.length <= 1) break;
+            getStore().deleteBlock(id);
+          }
+          executed.push({ ...action, applied: true });
+          break;
+        }
+
+        case 'create_speaker': {
+          const created = state.addSpeaker({
+            name: typeof payload.name === 'string' ? payload.name : undefined,
+            gender:
+              payload.gender === 'female' ||
+              payload.gender === 'male' ||
+              payload.gender === 'non-binary' ||
+              payload.gender === 'neutral'
+                ? payload.gender
+                : 'neutral',
+            age: typeof payload.age === 'string' ? payload.age : '30s',
+            personaPrompt:
+              typeof payload.personaPrompt === 'string'
+                ? payload.personaPrompt
+                : undefined,
+            actingNotes:
+              typeof payload.actingNotes === 'string'
+                ? payload.actingNotes
+                : undefined,
+          });
+          executed.push({
+            ...action,
+            targetSpeakerId: created.id,
+            applied: true,
+          });
+          break;
+        }
+
+        case 'update_speaker_dsp': {
+          const spk = resolveSpeakerFromReference(
+            project.speakers,
+            action.targetSpeakerId ||
+              (payload.speakerId as string | undefined) ||
+              (payload.speakerName as string | undefined),
+            project.blocks.find((b) => b.id === selectedBlockId)?.speakerId
+          );
+          if (!spk) break;
+          const nextSpeaker: Speaker = JSON.parse(JSON.stringify(spk)) as Speaker;
+          if (Array.isArray(payload.effectStack)) {
+            nextSpeaker.voice.acoustics.effectStack =
+              payload.effectStack as AudioEffectConfig[];
+          }
+          if (typeof payload.baseVoice === 'string') {
+            nextSpeaker.voice.baseVoice = normalizeGeminiVoiceName(
+              payload.baseVoice,
+              nextSpeaker.gender
+            );
+          }
+          if (typeof payload.stylePrompt === 'string') {
+            nextSpeaker.voice.stylePrompt = payload.stylePrompt;
+          }
+          if (typeof payload.speakingRate === 'number') {
+            nextSpeaker.voice.speakingRate = Math.max(
+              0.5,
+              Math.min(2.0, payload.speakingRate)
+            );
+          }
+          if (typeof payload.pitchAdjustment === 'number') {
+            nextSpeaker.voice.pitchAdjustment = Math.max(
+              -10,
+              Math.min(10, Math.round(payload.pitchAdjustment))
+            );
+          }
+          state.updateSpeaker(nextSpeaker);
+          executed.push({
+            ...action,
+            targetSpeakerId: nextSpeaker.id,
+            applied: true,
+          });
+          break;
+        }
+
+        case 'load_full_episode': {
+          if (payload.beat && typeof payload.beat === 'object') {
+            state.loadCoWriterBeatAsEpisode(payload.beat as CoWriterBeatCandidate);
+            executed.push({ ...action, applied: true });
+          }
+          break;
+        }
+
+        case 'add_research_note': {
+          if (payload.record && typeof payload.record === 'object') {
+            state.addResearchRecord(payload.record as PersonaResearchRecord);
+            executed.push({ ...action, applied: true });
+          }
+          break;
+        }
+
+        case 'invoke_skill': {
+          const skillId = payload.skillId as AgentSkillId | undefined;
+          const skill = skillId ? getSkillById(skillId) : undefined;
+          if (!skill) break;
+          if (payload.switchCompartment === true) {
+            state.setActiveCompartment(skill.compartment);
+          }
+          if (typeof payload.instruction === 'string' && payload.instruction.trim()) {
+            state.stagePromptText(
+              `${skill.slashCommand} ${payload.instruction.trim()}`,
+              'replace'
+            );
+          }
+          executed.push({
+            ...action,
+            summary: action.summary || `Delegated to skill ${skill.id}`,
+            applied: true,
+          });
+          break;
+        }
       }
     } catch (err) {
       console.warn(`Tool action ${action.tool} failed:`, err);
       executed.push({ ...action, applied: false });
     }
+  }
+  };
+
+  const historyManager = getStore().historyManager;
+  if (historyManager && typeof historyManager.runAtomicGroup === 'function') {
+    historyManager.runAtomicGroup(groupDescription, runAll);
+  } else {
+    runAll();
   }
 
   return executed;

@@ -7,6 +7,7 @@ import {
   PersonaResearchRecord,
   ScriptBlock,
   Speaker,
+  StoryDirectionSuggestion,
   SupportedLanguage,
 } from '../../types/storia';
 import { transformToDubrovnikDialect } from '../../core/dubrovnik/dubrovnikPhonetics';
@@ -15,6 +16,48 @@ import {
   buildGeminiEndpoint,
 } from './dubrovnikAgentInstructions';
 import { formatRecentChatHistoryForPrompt } from './agentContextBuilder';
+
+export function buildFallbackStoryDirections(
+  speaker: Speaker,
+  query: string,
+  language: SupportedLanguage
+): StoryDirectionSuggestion[] {
+  const q = query.trim();
+  if (language === 'hr') {
+    return [
+      {
+        id: `dir_1_${Date.now()}`,
+        title: `Skriveni trag (${speaker.name})`,
+        pitch: `${speaker.name} koristi činjenicu o "${q.slice(0, 40)}" kako bi razotkrio proturječnost u priči drugog lika.`,
+        emotionalShift: 'Oprezna sumnja → napeto suočavanje',
+        suggestedPromptForCoWriter: `/cowrite ${speaker.name} iznenada iznosi detalj o "${q}" i dovodi sugovornika u škripac.`,
+      },
+      {
+        id: `dir_2_${Date.now()}`,
+        title: 'Osobno priznanje i podtekst',
+        pitch: `Ova tema pokreće osobno sjećanje koje mijenja odnos povjerenja u sceni.`,
+        emotionalShift: 'Analitička distanca → intimna ranjivost',
+        suggestedPromptForCoWriter: `/cowrite Kroz temu "${q}", ${speaker.name} spušta gard i dijeli osobni razlog zašto mu je to važno.`,
+      },
+    ];
+  }
+  return [
+    {
+      id: `dir_1_${Date.now()}`,
+      title: `The Contradiction Hook (${speaker.name})`,
+      pitch: `${speaker.name} leverages the factual detail around "${q.slice(0, 40)}" to expose a crack in another character's alibi.`,
+      emotionalShift: 'Guarded curiosity → sharp confrontation',
+      suggestedPromptForCoWriter: `/cowrite ${speaker.name} drops the detail about "${q}" mid-conversation, catching the other speaker off guard.`,
+    },
+    {
+      id: `dir_2_${Date.now()}`,
+      title: 'Personal Stakes Pivot',
+      pitch: `The researched detail triggers an unspoken memory that deepens intimacy and shifts the scene's dynamic.`,
+      emotionalShift: 'Analytical distance → quiet vulnerability',
+      suggestedPromptForCoWriter: `/cowrite Triggered by "${q}", ${speaker.name} lowers their guard and reveals the personal stakes underneath.`,
+    },
+  ];
+}
 
 /**
  * Constructs the dual-layer system instruction for Persona-Grounded Research,
@@ -144,6 +187,7 @@ export function buildFallbackPersonaResearch(
       objectiveSummary: isPistolQuery
         ? 'Redarstvo i žandarmerija Kraljevine Jugoslavije (uključujući Zagreb 1930-ih) standardno su koristili poluautomatske pištolje FN Model 1910 i FN Model 1922 (7.65×17mm / 9×17mm).'
         : `Kontekstualni sažetak istraživanja za upit: "${query.trim()}" prilagođen ulozi ${speaker.name}.`,
+      storyDirections: buildFallbackStoryDirections(speaker, query, language),
       sources: isPistolQuery
         ? [
             {
@@ -178,6 +222,7 @@ export function buildFallbackPersonaResearch(
     objectiveSummary: isPistolQuery
       ? 'Yugoslav police and Zagreb municipal detectives in 1938 carried the Belgian FN Model 1910 and Model 1922 semi-automatic pistols (7.65mm Browning).'
       : `Verified contextual summary for query: "${query.trim()}" through ${speaker.name}'s lens.`,
+    storyDirections: buildFallbackStoryDirections(speaker, query, language),
     sources: [
       {
         title: 'Croatian History Museum — Interwar Police & Military Collection (hpm.hr)',
@@ -366,6 +411,7 @@ export async function runPersonaResearch(options: {
       query: trimmedQuery,
       personaResponse: rawText,
       objectiveSummary: fallbackRecord.objectiveSummary,
+      storyDirections: fallbackRecord.storyDirections,
       sources: extractedSources.length > 0 ? extractedSources : fallbackRecord.sources,
       modelUsed: modelId,
       timestamp: Date.now(),

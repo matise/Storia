@@ -36,6 +36,9 @@ import {
   audioRuntimeControllers,
 } from '../storeTypes';
 import { persistProject } from '../projectPersistence';
+import { createLogger } from '../../core/logging';
+
+const log = createLogger('tts:slice');
 
 export type TtsSynthesisSlice = Pick<
   StoriaStoreState,
@@ -355,9 +358,10 @@ export function createTtsSynthesisSlice({
                 ssmlPayload: `<sfx engine="stable-audio-3" model="${variant}" duration="${actualDuration}s">${prompt}</sfx>`,
               };
             } catch (stableErr) {
-              console.warn(
-                '[TTS Slice] Stable Audio generation failed, falling back to procedural physical modeling:',
-                stableErr
+              log.warn(
+                'Stable Audio generation failed, falling back to procedural physical modeling',
+                stableErr,
+                { blockId: block.id }
               );
               sfxResult = await synthesizeSfxAudio({
                 block,
@@ -810,9 +814,10 @@ export function createTtsSynthesisSlice({
               ssmlPayload: `<sfx engine="stable-audio-3" model="${variant}" duration="${actualDuration}s">${prompt}</sfx>`,
             };
           } catch (stableErr) {
-            console.warn(
-              '[TTS Slice] Stable Audio generation failed, falling back to procedural physical modeling:',
-              stableErr
+            log.warn(
+              'Stable Audio batch generation failed, falling back to procedural physical modeling',
+              stableErr,
+              { blockId: block.id }
             );
             sfxResult = await synthesizeSfxAudio({
               block,

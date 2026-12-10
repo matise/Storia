@@ -15,6 +15,9 @@ import {
   createInitialProjectLibrary,
 } from '../i18n/sampleProject';
 import { recalculateProjectTimeline } from '../core/pacing/pacingCalculator';
+import { createLogger } from '../core/logging';
+
+const log = createLogger('store:persistence');
 
 export const PROJECT_STORAGE_KEY = 'storia_active_project_v1';
 export const PROJECTS_LIBRARY_STORAGE_KEY = 'storia_projects_library_v1';
@@ -108,13 +111,15 @@ export function loadInitialProjectsLibrary(): Project[] {
     if (rawLib) {
       const parsedList = JSON.parse(rawLib) as Project[];
       if (Array.isArray(parsedList) && parsedList.length > 0) {
-        return parsedList
+        const hydrated = parsedList
           .filter((p) => p && p.id && Array.isArray(p.blocks) && Array.isArray(p.speakers))
           .map(hydrateProjectTimeline);
+        log.debug('Loaded projects library from localStorage', { count: hydrated.length });
+        return hydrated;
       }
     }
-  } catch {
-    // Fallback to initial library
+  } catch (err) {
+    log.warn('Failed to load projects library from localStorage; falling back to sample library', err);
   }
   return createInitialProjectLibrary();
 }
@@ -262,8 +267,15 @@ export function persistProject(project: Project, library?: Project[]): Project[]
         JSON.stringify(nextLib.map(stripPeaksForStorage))
       );
     }
-  } catch {
-    // Ignore storage quota errors in restricted test environments
+    log.verbose('Persisted project snapshot', {
+      projectId: project.id,
+      blockCount: project.blocks.length,
+      libraryCount: nextLib?.length,
+    });
+  } catch (err) {
+    log.warn('Failed to persist project to localStorage (quota or restricted env)', err, {
+      projectId: project.id,
+    });
   }
 
   return nextLib ?? [project];

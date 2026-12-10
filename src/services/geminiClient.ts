@@ -1,5 +1,8 @@
 import { GroundingSource } from '../types/storia';
 import { stripMarkdownJsonFence } from './agent/dubrovnikAgentInstructions';
+import { createLogger } from '../core/logging';
+
+const log = createLogger('ai:gemini');
 
 export type GeminiErrorCode =
   | 'MISSING_KEY'
@@ -309,6 +312,17 @@ export async function callGeminiGenerateContent(
   const endpoint = buildGeminiModelUrl(modelId);
   const totalMaxAttempts = Math.max(1, maxRetries + 1);
   const callStartedAt = Date.now();
+  log.debug('Calling Gemini API', {
+    modelId,
+    timeoutMs,
+    maxAttempts: totalMaxAttempts,
+    hasTools: Boolean(tools && tools.length > 0),
+  });
+  log.verbose('Gemini request payload', () => ({
+    endpoint,
+    generationConfig: sanitizedGenConfig,
+    contentsCount: contents.length,
+  }));
   let lastResult: GeminiCallResult = {
     ok: false,
     status: 0,
@@ -383,11 +397,26 @@ export async function callGeminiGenerateContent(
                   retryBaseDelayMs * Math.pow(2, attempt - 1) +
                     Math.round(Math.random() * 250)
                 );
+          log.warn('Gemini API transient error, retrying', {
+            modelId,
+            status: response.status,
+            errorCode,
+            attempt,
+            delayMs,
+          });
           timed.cleanup();
           await sleepWithAbort(delayMs, abortSignal);
           continue;
         }
 
+        log.error('Gemini API request failed', {
+          modelId,
+          status: response.status,
+          errorCode,
+          attempts: attempt,
+          latencyMs: lastResult.latencyMs,
+          errorMessage: apiErrMsg,
+        });
         return lastResult;
       }
 
@@ -449,6 +478,16 @@ export async function callGeminiGenerateContent(
         };
       }
 
+      log.debug('Gemini API response received', {
+        modelId,
+        status: response.status,
+        finishReason,
+        attempts: attempt,
+        latencyMs: Date.now() - callStartedAt,
+        tokens: usage?.totalTokens,
+        sourcesCount: sources.length,
+      });
+
       return {
         ok: true,
         status: response.status,
@@ -500,10 +539,22 @@ export async function callGeminiGenerateContent(
           maxRetryDelayMs,
           retryBaseDelayMs * Math.pow(2, attempt - 1)
         );
+        log.warn('Gemini network/timeout error, retrying', err, {
+          modelId,
+          didTimeout,
+          attempt,
+          delayMs,
+        });
         timed.cleanup();
         await sleepWithAbort(delayMs, abortSignal);
         continue;
       }
+      log.error('Gemini request terminated with error', err, {
+        modelId,
+        errorCode: lastResult.errorCode,
+        attempts: attempt,
+        latencyMs: lastResult.latencyMs,
+      });
       return lastResult;
     } finally {
       timed.cleanup();

@@ -2,6 +2,9 @@ import {
   DUBROVNIK_PHRASE_MAPPINGS,
   lookupDubrovnikReplacement,
 } from './dubrovnikDictionary';
+import { createLogger } from '../logging';
+
+const log = createLogger('dialect:dubrovnik');
 export {
   DUBROVNIK_PHONEMIC_LEXICON,
   DUBROVNIK_IPA_MAP,
@@ -372,6 +375,14 @@ export function transformToDubrovnikDialect(
     transformed = transformed
       .replace(/\bdanas\b/gi, 'danaske')
       .replace(/\bkut\b/gi, 'kantun');
+  }
+
+  if (log.isEnabled('verbose') && transformed !== text) {
+    log.verbose('Transformed text to Dubrovnik dialect', () => ({
+      register,
+      inputLength: text.length,
+      outputLength: transformed.length,
+    }));
   }
 
   return transformed;

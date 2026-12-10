@@ -5,6 +5,9 @@ import { applyVolumeEnvelope } from '../core/dsp/VolumeEnvelope';
 import { LoudnessMeter } from '../core/dsp/LoudnessMeter';
 import { encodeMasterWavBuffer, resampleFloat32Buffer } from '../core/dsp/TpdfDither';
 import { Mp3Encoder } from '@breezystack/lamejs';
+import { createLogger } from '../core/logging';
+
+const log = createLogger('export:master');
 
 export interface RenderedMasterEpisode {
   wavBlob: Blob;
@@ -222,6 +225,16 @@ export async function renderMasterEpisodeMix(
   const blocks = project.blocks;
   const totalBlocks = Math.max(1, blocks.length);
   const exportFormat = options?.format ?? 'both';
+  const renderStartedAt = Date.now();
+
+  log.info('Starting offline episode master render', {
+    projectId: project.id,
+    blockCount: blocks.length,
+    exportFormat,
+    targetSampleRate: project.audioConfig.sampleRate,
+    bitDepth: project.audioConfig.bitDepth,
+    targetLufs: project.audioConfig.targetLufs,
+  });
 
   // Ensure transport PCM cache is invalidated so newly regenerated segments are always resolved fresh
   studioTransportEngine.invalidateBlockCache();
@@ -387,6 +400,14 @@ export async function renderMasterEpisodeMix(
     .replace(/^_+|_+$/g, '') || 'storia_master';
   const filename = `${safeTitle}_master_${project.audioConfig.sampleRate}hz_${project.audioConfig.bitDepth}bit.wav`;
   const mp3Filename = `${safeTitle}_master_${project.audioConfig.sampleRate}hz_320kbps.mp3`;
+
+  log.info('Completed offline episode master render', {
+    projectId: project.id,
+    totalDurationSec: Number(totalDurationSec.toFixed(2)),
+    integratedLufs: Number(normalizedResult.measuredLufs.toFixed(2)),
+    truePeakDbfs: Number(normalizedResult.truePeakDbfs.toFixed(2)),
+    renderTimeMs: Date.now() - renderStartedAt,
+  });
 
   return {
     wavBlob,

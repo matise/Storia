@@ -3,6 +3,10 @@
  * Connects via Vite reverse proxy (/api/stable-audio) or direct daemon host (http://127.0.0.1:8000).
  */
 
+import { createLogger } from '../logging';
+
+const log = createLogger('sfx:stable-audio');
+
 export interface StableAudioStatus {
   device: string;
   device_name: string;
@@ -296,9 +300,18 @@ export class StableAudioClient {
       try {
         audioBuffer = await audioContext.decodeAudioData(arrayBuffer.slice(0));
       } catch (e) {
-        console.warn('Could not decode audio data in browser audio context:', e);
+        log.warn('Could not decode Stable Audio data in browser AudioContext', e, {
+          sampleRate,
+        });
       }
     }
+
+    log.info('Stable Audio clip generated', {
+      durationSec: audioBuffer?.duration ?? req.duration_seconds,
+      generationTimeSec: genTime,
+      sampleRate,
+      vramAllocatedMb: vramMb,
+    });
 
     return {
       audioBlob,

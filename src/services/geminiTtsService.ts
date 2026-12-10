@@ -30,6 +30,9 @@ import {
   GeminiCallResult,
   GeminiErrorCode,
 } from './geminiClient';
+import { createLogger } from '../core/logging';
+
+const log = createLogger('tts:gemini');
 
 export const DEFAULT_TTS_SAMPLE_RATE = 48000;
 export const GEMINI_NATIVE_TTS_SAMPLE_RATE = 24000;
@@ -804,10 +807,20 @@ export async function synthesizeGeminiAudioWithPeaks({
       // Automatic fallback for Pro/Flash when HTTP 200 returns empty audio or finishReason: 'OTHER'
       if (!extracted.base64Audio) {
         if (extracted.textParts.length > 0) {
-          console.warn(
-            `[Gemini TTS] ${ttsModel} returned text instead of audio (finishReason=${extracted.finishReason ?? 'unknown'}):`,
-            extracted.textParts.join(' | ')
-          );
+          log.warn('Gemini TTS returned text instead of audio; retrying with minimal prompt', {
+            ttsModel,
+            finishReason: extracted.finishReason ?? 'unknown',
+            chunkIndex: idx + 1,
+            totalChunks: textChunks.length,
+            textPreview: extracted.textParts.join(' | ').slice(0, 200),
+          });
+        } else {
+          log.warn('Gemini TTS returned empty audio; retrying with minimal prompt', {
+            ttsModel,
+            finishReason: extracted.finishReason ?? 'unknown',
+            chunkIndex: idx + 1,
+            totalChunks: textChunks.length,
+          });
         }
 
         onProgress?.({

@@ -15,6 +15,9 @@ import {
 import { StoriaStoreState } from '../../store/storeTypes';
 import { getSkillById } from './skills/skillRegistry';
 import { AgentSkillId } from '../../types/agent';
+import { createLogger } from '../../core/logging';
+
+const log = createLogger('agent:tools');
 
 /**
  * Resolves a speaker reference (id, exact name, partial name, or 1-based index like "Speaker 1" / "Voditelj 2")
@@ -629,7 +632,7 @@ export function executeStudioToolActions(
         }
       }
     } catch (err) {
-      console.warn(`Tool action ${action.tool} failed:`, err);
+      log.warn(`Tool action ${action.tool} failed`, err, { tool: action.tool });
       executed.push({ ...action, applied: false });
     }
   }

@@ -12,9 +12,16 @@ import {
   RefreshCw,
   Copy,
   Check,
+  Trash2,
 } from 'lucide-react';
 import { useStoriaStore } from '../../store/useStoriaStore';
 import { useTranslation } from '../../i18n/useTranslation';
+import {
+  logManager,
+  VALID_LOG_LEVELS,
+  LogLevel,
+  LogRecord,
+} from '../../core/logging';
 
 export const BackgroundServicesModal: React.FC = () => {
   const { t } = useTranslation();
@@ -36,7 +43,28 @@ export const BackgroundServicesModal: React.FC = () => {
   const downloadModel = useStoriaStore((s) => s.downloadStableAudioModel);
 
   const [copied, setCopied] = useState(false);
+  const [copiedLogs, setCopiedLogs] = useState(false);
   const [downloadingModel, setDownloadingModel] = useState<string | null>(null);
+  const [logConfig, setLogConfig] = useState(() => logManager.getConfig());
+  const [recentLogs, setRecentLogs] = useState<readonly LogRecord[]>(() =>
+    logManager.getRecords().slice(-25)
+  );
+
+  // Sync live log config and ring-buffer tail while modal is open
+  useEffect(() => {
+    if (!isOpen) return;
+    setLogConfig(logManager.getConfig());
+    setRecentLogs(logManager.getRecords().slice(-25));
+
+    const unsubConfig = logManager.subscribeConfig((next) => setLogConfig(next));
+    const unsubRecords = logManager.subscribeRecords(() => {
+      setRecentLogs(logManager.getRecords().slice(-25));
+    });
+    return () => {
+      unsubConfig();
+      unsubRecords();
+    };
+  }, [isOpen]);
 
   // Poll status ONLY while modal is open, and only if online to track VRAM
   useEffect(() => {
@@ -61,6 +89,16 @@ export const BackgroundServicesModal: React.FC = () => {
       navigator.clipboard?.writeText('services\\stable-audio\\run_service.bat');
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCopyLogs = () => {
+    try {
+      navigator.clipboard?.writeText(logManager.exportLogsJson());
+      setCopiedLogs(true);
+      setTimeout(() => setCopiedLogs(false), 2000);
     } catch {
       // ignore
     }
@@ -303,7 +341,132 @@ export const BackgroundServicesModal: React.FC = () => {
             </div>
           </div>
 
-          {/* Section 3: Manual Execution Notice */}
+          {/* Section 3: System Logging & Diagnostics */}
+          <div
+            data-testid="system-logging-diagnostics"
+            className="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Terminal className="w-4 h-4 text-cyan-400 shrink-0" />
+                <h3 className="text-xs font-semibold text-slate-200">
+                  System Logging &amp; Diagnostics
+                </h3>
+                <span className="text-[10px] font-mono text-slate-500">
+                  ({logManager.getRecords().length} buffered)
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <span>Level</span>
+                  <select
+                    aria-label="Log Level"
+                    data-testid="log-level-select"
+                    value={logConfig.level}
+                    onChange={(e) => logManager.setLevel(e.target.value as LogLevel)}
+                    className="bg-slate-900 border border-slate-700 rounded-md px-2 py-1 text-[11px] font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
+                  >
+                    {VALID_LOG_LEVELS.map((lvl) => (
+                      <option key={lvl} value={lvl}>
+                        {lvl}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    data-testid="log-mirror-terminal-checkbox"
+                    checked={logConfig.mirrorToTerminal}
+                    onChange={(e) => logManager.setMirrorToTerminal(e.target.checked)}
+                    className="rounded border-slate-700 bg-slate-900 text-cyan-500 focus:ring-0"
+                  />
+                  <span>npm console</span>
+                </label>
+
+                <button
+                  type="button"
+                  data-testid="copy-logs-json-btn"
+                  onClick={handleCopyLogs}
+                  className="flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-medium transition-colors cursor-pointer"
+                >
+                  {copiedLogs ? (
+                    <Check className="w-3 h-3 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3 h-3" />
+                  )}
+                  <span>{copiedLogs ? 'Copied' : 'Copy JSON'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="clear-logs-btn"
+                  onClick={() => logManager.clearRecords()}
+                  className="flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-medium transition-colors cursor-pointer"
+                  title="Clear buffered logs"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Clear</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                data-testid="log-filter-input"
+                value={logConfig.filter}
+                onChange={(e) => logManager.setFilter(e.target.value)}
+                placeholder="Namespace overrides (e.g. tts:*=verbose,ai:*=debug)"
+                className="w-full bg-slate-900 border border-slate-800 rounded-md px-2.5 py-1 text-[11px] font-mono text-slate-300 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+
+            <div className="max-h-40 overflow-y-auto rounded-lg bg-slate-950 border border-slate-800/80 p-2 font-mono text-[10px] space-y-1">
+              {recentLogs.length === 0 ? (
+                <div className="text-slate-600 text-center py-3">
+                  No logs buffered at current level ({logConfig.level}).
+                </div>
+              ) : (
+                [...recentLogs].reverse().map((rec) => (
+                  <div
+                    key={rec.id}
+                    className="flex items-start gap-1.5 leading-snug border-b border-slate-900/80 pb-1 last:border-b-0"
+                  >
+                    <span className="text-slate-600 shrink-0">
+                      {rec.timestamp.slice(11, 23)}
+                    </span>
+                    <span
+                      className={`uppercase font-bold shrink-0 w-12 ${
+                        rec.level === 'error'
+                          ? 'text-rose-400'
+                          : rec.level === 'warn'
+                          ? 'text-amber-400'
+                          : rec.level === 'info'
+                          ? 'text-cyan-400'
+                          : rec.level === 'debug'
+                          ? 'text-indigo-400'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      {rec.level}
+                    </span>
+                    <span className="text-violet-400 shrink-0">[{rec.namespace}]</span>
+                    <span className="text-slate-300 break-words min-w-0">
+                      {rec.message}
+                      {rec.callSite && (
+                        <span className="text-slate-600 ml-1">({rec.callSite})</span>
+                      )}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* Section 4: Manual Execution Notice */}
           <div className="p-3.5 rounded-xl bg-slate-950/40 border border-slate-800/60 flex items-start gap-3 text-xs text-slate-400">
             <Terminal className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
             <div className="space-y-1">

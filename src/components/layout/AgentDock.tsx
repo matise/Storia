@@ -38,6 +38,9 @@ import {
 import { useStoriaStore } from '../../store/useStoriaStore';
 import { useTranslation } from '../../i18n/useTranslation';
 import { getApiKey } from '../../core/storage/keyVault';
+import { createLogger } from '../../core/logging';
+
+const log = createLogger('ui:agent');
 import {
   adaptBlockBilingually,
   buildAgentContextEnvelope,
@@ -391,7 +394,10 @@ export const AgentDock: React.FC<AgentDockProps> = ({ width = 360 }) => {
         return;
       }
       finishAgentTask(taskId, 'failed');
-      console.warn('Unified agent turn failed:', err);
+      log.error('Unified agent turn failed', err, {
+        conversationId: activeConversation.id,
+        compartment: activeConversation.compartmentId,
+      });
     } finally {
       if (abortControllerRef.current === ctrl) {
         abortControllerRef.current = null;

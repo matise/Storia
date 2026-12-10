@@ -125,6 +125,7 @@ export interface StoriaStoreState {
 
   // UI & Modal Actions
   setUiLanguage: (lang: SupportedLanguage) => void;
+  setUiProfile: (profile: import('../core/layout/uiProfiles').UiProfileMode) => void;
   selectBlock: (blockId: string | null) => void;
   toggleBlockSelection: (blockId: string) => void;
   selectBlockRange: (targetBlockId: string) => void;
@@ -274,8 +275,12 @@ export interface StoriaStoreState {
   // Phase 2 & 3 TTS & SFX Synthesis, Regeneration, Waveform Rebuild & Deletion Tools
   synthesizeBlock: (
     blockId: string,
-    options?: { forceRegenerate?: boolean }
-  ) => Promise<void>;
+    options?: {
+      forceRegenerate?: boolean;
+      preserveError?: boolean;
+      batchSignal?: AbortSignal;
+    }
+  ) => Promise<{ ok: boolean; fatal?: boolean; errorMessage?: string } | void>;
   importSfxAudioFile: (blockId: string, file: File) => Promise<void>;
   regenerateBlockAudio: (blockId: string) => Promise<void>;
   deleteBlockAudio: (blockId: string) => Promise<void>;

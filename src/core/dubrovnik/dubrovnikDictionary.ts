@@ -10,6 +10,14 @@
  * - Historical Ragusan drama corpus (Marin Držić, Ivan Gundulić, Junije Palmotić, Džore Držić)
  */
 
+import type { DubrovnikRegister } from '../../types/storia';
+import {
+  DubrovnikAccentParadigm,
+  DubrovnikEra,
+  DubrovnikOrigin,
+  lookupDubrovnikPhoneme,
+} from './dubrovnikPhonemicLexicon';
+
 export interface DubrovnikLexicalEntry {
   standard: string;
   dubrovnik: string;
@@ -20,14 +28,22 @@ export interface DubrovnikLexicalEntry {
   | 'verbs_expressions'
   | 'adjectives'
   | 'nature_topography'
-  | 'names_proper';
+  | 'names_proper'
+  | 'historical_archaic';
   notes?: string;
+  ipa?: string;
+  era?: DubrovnikEra;
+  origin?: DubrovnikOrigin;
+  accentParadigm?: DubrovnikAccentParadigm;
+  englishGloss?: string;
+  registerScope?: DubrovnikRegister[];
+  caseSensitive?: boolean;
 }
 
 /**
- * Master bidirectional lexical database.
+ * Raw master bidirectional lexical database before automatic IPA/metadata hydration.
  */
-export const DUBROVNIK_DICTIONARY: DubrovnikLexicalEntry[] = [
+const RAW_DUBROVNIK_DICTIONARY: DubrovnikLexicalEntry[] = [
   // =========================================================================
   // 1. HOUSEHOLD, FOOD, UTENSILS & DAILY OBJECTS
   // =========================================================================
@@ -173,6 +189,20 @@ export const DUBROVNIK_DICTIONARY: DubrovnikLexicalEntry[] = [
   { standard: 'večera', dubrovnik: 'večera', category: 'household_food' },
   { standard: 'slanina', dubrovnik: 'larad', category: 'household_food', notes: 'gen. larda; tal. lardo' },
   { standard: 'sirup', dubrovnik: 'letuarij', category: 'household_food', notes: 'medicinski sirup' },
+  { standard: 'lopta', dubrovnik: 'balun', category: 'household_food', notes: 'tal. pallone' },
+  { standard: 'lopte', dubrovnik: 'baluni', category: 'household_food' },
+  { standard: 'loptu', dubrovnik: 'balun', category: 'household_food' },
+  { standard: 'kupka', dubrovnik: 'banja', category: 'household_food', notes: 'tal. bagno' },
+  { standard: 'kupku', dubrovnik: 'banju', category: 'household_food' },
+  { standard: 'kupaonica', dubrovnik: 'banja', category: 'household_food', notes: 'tal. bagno' },
+  { standard: 'komadić', dubrovnik: 'bokun', category: 'household_food', notes: 'tal. boccone' },
+  { standard: 'komadića', dubrovnik: 'bokuna', category: 'household_food' },
+  { standard: 'komadiće', dubrovnik: 'bokune', category: 'household_food' },
+  { standard: 'farba', dubrovnik: 'pitura', category: 'household_food', notes: 'boja za ličenje; tal. pittura' },
+  { standard: 'farbe', dubrovnik: 'piture', category: 'household_food' },
+  { standard: 'farbu', dubrovnik: 'pituru', category: 'household_food' },
+  { standard: 'bojanje', dubrovnik: 'pituravanje', category: 'household_food' },
+  { standard: 'baština', dubrovnik: 'baština', category: 'household_food', notes: 'naslijeđe, djedovina' },
 
   // =========================================================================
   // 2. CLOTHING, BODY, PERSONAL BELONGINGS & ACCESSORIES
@@ -217,7 +247,7 @@ export const DUBROVNIK_DICTIONARY: DubrovnikLexicalEntry[] = [
   { standard: 'naočale', dubrovnik: 'očale', category: 'clothing_personal', notes: 'također oćali; tal. occhiali' },
   { standard: 'ogrlica', dubrovnik: 'kolana', category: 'clothing_personal', notes: 'tal. collana' },
   { standard: 'ogrlice', dubrovnik: 'kolane', category: 'clothing_personal' },
-  { standard: 'ogrlicu', dubrovnik: 'kolanu', category: 'household_food' },
+  { standard: 'ogrlicu', dubrovnik: 'kolanu', category: 'clothing_personal' },
   { standard: 'mašna', dubrovnik: 'fjoka', category: 'clothing_personal', notes: 'leptir-mašna ili vrpca za kosu; tal. fiocco' },
   { standard: 'mašne', dubrovnik: 'fjoke', category: 'clothing_personal' },
   { standard: 'kišobran', dubrovnik: 'ombrela', category: 'clothing_personal', notes: 'tal. ombrello' },
@@ -255,6 +285,9 @@ export const DUBROVNIK_DICTIONARY: DubrovnikLexicalEntry[] = [
   { standard: 'djevojka', dubrovnik: 'manjgura', category: 'society_people', notes: 'mlada cura / djevojčurak' },
   { standard: 'cura', dubrovnik: 'manjgura', category: 'society_people' },
   { standard: 'djevojčica', dubrovnik: 'manjgurica', category: 'society_people' },
+  { standard: 'dječaci', dubrovnik: 'dječaci', category: 'society_people', notes: 'dubr. izgovor dʒɛ\'tʃaːtsi' },
+  { standard: 'djevojčice', dubrovnik: 'djevojčice', category: 'society_people', notes: 'dubr. izgovor dʒɛʋɔj\'tʃǐtse' },
+  { standard: 'očuh', dubrovnik: 'očuh', category: 'society_people', notes: 'paradigma a' },
   { standard: 'gospođica', dubrovnik: 'sinjorina', category: 'society_people', notes: 'tal. signorina' },
   { standard: 'baka', dubrovnik: 'baba', category: 'society_people', notes: 'također nona' },
   { standard: 'djed', dubrovnik: 'nono', category: 'society_people', notes: 'tal. nonno' },
@@ -316,7 +349,10 @@ export const DUBROVNIK_DICTIONARY: DubrovnikLexicalEntry[] = [
   { standard: 'tražiti', dubrovnik: 'iskat', category: 'verbs_expressions', notes: 'arhaični štokavski glagol' },
   { standard: 'pripremiti', dubrovnik: 'prontat', category: 'verbs_expressions', notes: 'tal. prontare' },
   { standard: 'darovati', dubrovnik: 'regalat', category: 'verbs_expressions', notes: 'tal. regalare' },
+  { standard: 'dar', dubrovnik: 'regal', category: 'verbs_expressions', notes: 'tal. regalo' },
+  { standard: 'dara', dubrovnik: 'regala', category: 'verbs_expressions' },
   { standard: 'poklon', dubrovnik: 'regalo', category: 'verbs_expressions', notes: 'također regō' },
+  { standard: 'ostao', dubrovnik: 'osto', category: 'verbs_expressions', notes: 'sažeti glagolski pridjev radni od ostati' },
   { standard: 'vući', dubrovnik: 'teglit', category: 'verbs_expressions' },
   { standard: 'sviđati se', dubrovnik: 'pjažat', category: 'verbs_expressions', notes: 'mlet. piaser' },
   { standard: 'zabrinuti se', dubrovnik: 'kurat se', category: 'verbs_expressions', notes: '"ja ne kuram se"' },
@@ -337,6 +373,13 @@ export const DUBROVNIK_DICTIONARY: DubrovnikLexicalEntry[] = [
   { standard: 'blagdan', dubrovnik: 'festa', category: 'verbs_expressions' },
   { standard: 'propuha', dubrovnik: 'promaha', category: 'verbs_expressions', notes: 'u govoru i promaja' },
   { standard: 'propuh', dubrovnik: 'promaha', category: 'verbs_expressions' },
+  { standard: 'promaja', dubrovnik: 'promaja', category: 'verbs_expressions', notes: 'varijanta uz promaha' },
+  { standard: 'govor', dubrovnik: 'govor', category: 'verbs_expressions', notes: 'paradigma c' },
+  { standard: 'običaj', dubrovnik: 'običaj', category: 'verbs_expressions', notes: 'paradigma c' },
+  { standard: 'obzir', dubrovnik: 'obzir', category: 'verbs_expressions', notes: 'paradigma c' },
+  { standard: 'korak', dubrovnik: 'korak', category: 'verbs_expressions', notes: 'paradigma c' },
+  { standard: 'komad', dubrovnik: 'komad', category: 'verbs_expressions', notes: 'paradigma c' },
+  { standard: 'čemer', dubrovnik: 'čemer', category: 'verbs_expressions', notes: 'paradigma a' },
   { standard: 'vrlo', dubrovnik: 'vele', category: 'verbs_expressions', notes: '"vele mi je drago"' },
   { standard: 'mnogo', dubrovnik: 'vele', category: 'verbs_expressions' },
   { standard: 'uistinu', dubrovnik: 'čertamente', category: 'verbs_expressions', notes: 'tal. certamente' },
@@ -428,7 +471,7 @@ export const DUBROVNIK_DICTIONARY: DubrovnikLexicalEntry[] = [
   { standard: 'opsjednut', dubrovnik: 'inspiritan', category: 'adjectives', notes: 'bjesomučan; tal. spiritato' },
   { standard: 'obaviješten', dubrovnik: 'informan', category: 'adjectives', notes: 'tal. informato' },
   { standard: 'začaran', dubrovnik: 'zamađijan', category: 'adjectives', notes: 'tal. magia + hrv. prefiks za-' },
-  { standard: 'teleći', dubrovnik: 'vitelji', category: 'adjectives', notes: 'tal. vitello; v向けje meso od mlijeka' },
+  { standard: 'teleći', dubrovnik: 'vitelji', category: 'adjectives', notes: 'tal. vitello; vitelje meso od mlijeka' },
   { standard: 'teleća', dubrovnik: 'vitelja', category: 'adjectives' },
   { standard: 'ružin', dubrovnik: 'rusat', category: 'adjectives', notes: 'dalmatoromanski sloj; rusata vodica' },
   { standard: 'njemački', dubrovnik: 'tudeški', category: 'adjectives', notes: 'tal. todesco; samo određeni vid' },
@@ -439,6 +482,8 @@ export const DUBROVNIK_DICTIONARY: DubrovnikLexicalEntry[] = [
   { standard: 'lijep', dubrovnik: 'šesan', category: 'adjectives' },
   { standard: 'jadan', dubrovnik: 'mizer', category: 'adjectives', notes: 'tal. misero; u govoru i mizeran' },
   { standard: 'bijedan', dubrovnik: 'mizer', category: 'adjectives' },
+  { standard: 'melankoličan', dubrovnik: 'malankonik', category: 'adjectives', notes: 'Držić (16. st.); tal. malinconico', registerScope: ['classical'] },
+  { standard: 'sjetan', dubrovnik: 'malankonik', category: 'adjectives', notes: 'Držić (16. st.); tal. malinconico', registerScope: ['classical'] },
 
   // =========================================================================
   // 6. NATURE, FAUNA & ARCHAIC O-STEM NOUNS (Ligorio & Kapović Corpus)
@@ -481,6 +526,19 @@ export const DUBROVNIK_DICTIONARY: DubrovnikLexicalEntry[] = [
   { standard: 'javor', dubrovnik: 'javor', category: 'nature_topography', notes: 'paradigma a' },
   { standard: 'jablan', dubrovnik: 'jablan', category: 'nature_topography', notes: 'paradigma a' },
   { standard: 'ugljen', dubrovnik: 'ugljen', category: 'nature_topography' },
+  { standard: 'greben', dubrovnik: 'greben', category: 'nature_topography', notes: 'paradigma c' },
+  { standard: 'grumen', dubrovnik: 'grumen', category: 'nature_topography', notes: 'paradigma a' },
+  { standard: 'kolut', dubrovnik: 'kolut', category: 'nature_topography', notes: 'paradigma c' },
+  { standard: 'kostur', dubrovnik: 'kostur', category: 'nature_topography', notes: 'paradigma c' },
+  { standard: 'kremen', dubrovnik: 'kremen', category: 'nature_topography', notes: 'paradigma c' },
+  { standard: 'labud', dubrovnik: 'labud', category: 'nature_topography', notes: 'paradigma a' },
+  { standard: 'mjehur', dubrovnik: 'mjehur', category: 'nature_topography', notes: 'paradigma c' },
+  { standard: 'mjesec', dubrovnik: 'mjesec', category: 'nature_topography', notes: 'paradigma a' },
+  { standard: 'mramor', dubrovnik: 'mramor', category: 'nature_topography', notes: 'paradigma a' },
+  { standard: 'oblik', dubrovnik: 'oblik', category: 'nature_topography', notes: 'paradigma c' },
+  { standard: 'obruč', dubrovnik: 'obruč', category: 'nature_topography', notes: 'paradigma c' },
+  { standard: 'gavrana', dubrovnik: 'gavrana', category: 'nature_topography', notes: 'G. mn. gȁvrānā (paradigma a — nepomičan naglasak)' },
+  { standard: 'goluba', dubrovnik: 'goluba', category: 'nature_topography', notes: 'G. mn. golúbā (paradigma c — pomičan naglasak)' },
 
   // =========================================================================
   // 7. TRADITIONAL PROPER NAMES (Anthropo-toponyms)
@@ -490,7 +548,10 @@ export const DUBROVNIK_DICTIONARY: DubrovnikLexicalEntry[] = [
   { standard: 'Maro', dubrovnik: 'Maro', category: 'names_proper', notes: 'G. Mara, D. Maru' },
   { standard: 'Maroje', dubrovnik: 'Maroje', category: 'names_proper' },
   { standard: 'Ivan', dubrovnik: 'Đivo', category: 'names_proper', notes: 'klasično Dživo' },
-  { standard: 'Luka', dubrovnik: 'Luko', category: 'names_proper', notes: 'G. Luka, D. Luku' },
+  { standard: 'Luka', dubrovnik: 'Luko', category: 'names_proper', notes: 'G. Luka, D. Luku', caseSensitive: true },
+  { standard: 'Lukša', dubrovnik: 'Lukša', category: 'names_proper', notes: 'G. Lukše' },
+  { standard: 'Baro', dubrovnik: 'Baro', category: 'names_proper', notes: 'G. Bara, D. Baru' },
+  { standard: 'Dubrovnik', dubrovnik: 'Dubrovnik', category: 'names_proper', notes: 'dûbroːʋniːk; u lokalnom govoru i Grad', caseSensitive: true },
   { standard: 'Baldo', dubrovnik: 'Baldo', category: 'names_proper', notes: 'G. Balda' },
   { standard: 'Đuro', dubrovnik: 'Đuro', category: 'names_proper', notes: 'G. Đura' },
   { standard: 'Miho', dubrovnik: 'Miho', category: 'names_proper', notes: 'G. Miha' },
@@ -515,14 +576,132 @@ export const DUBROVNIK_DICTIONARY: DubrovnikLexicalEntry[] = [
   { standard: 'Tereza', dubrovnik: 'Tere', category: 'names_proper' },
   { standard: 'Nika', dubrovnik: 'Nike', category: 'names_proper' },
   { standard: 'Ivana', dubrovnik: 'Džive', category: 'names_proper', notes: 'i Đive' },
+
+  // =========================================================================
+  // 8. HISTORICAL & CLASSICAL RAGUSAN FORMS (16th–18th C., Classical Register)
+  // =========================================================================
+  { standard: 'prikladno', dubrovnik: 'adato', category: 'historical_archaic', notes: 'povijesni talijanizam (adatto)', registerScope: ['classical'] },
+  { standard: 'primjereno', dubrovnik: 'adato', category: 'historical_archaic', notes: 'povijesni talijanizam (adatto)', registerScope: ['classical'] },
+  { standard: 'napretek', dubrovnik: 'depju', category: 'historical_archaic', notes: 'povijesni talijanizam (di più)', registerScope: ['classical'] },
+  { standard: 'perpera', dubrovnik: 'perpera', category: 'historical_archaic', notes: '17. st.; dubrovačka novčana jedinica', registerScope: ['classical'] },
+  { standard: 'četiri', dubrovnik: 'četire', category: 'historical_archaic', notes: '17. st.; arhaični oblik broja četiri', registerScope: ['classical'] },
+  { standard: 'četr', dubrovnik: 'četr', category: 'historical_archaic', notes: '17. st.; četiri ispred imenice', registerScope: ['classical'] },
+  { standard: 'sav', dubrovnik: 'vas', category: 'historical_archaic', notes: '17. st.; arhaični oblik zamjenice sav', registerScope: ['classical'] },
+  { standard: 'ovaj', dubrovnik: 'ovi', category: 'historical_archaic', notes: '17. st.; pokazna zamjenica ovaj', registerScope: ['classical'] },
+  { standard: 'toga', dubrovnik: 'tega', category: 'historical_archaic', notes: '17. st.; genitiv zamjenice taj', registerScope: ['classical'] },
+  { standard: 'njoj', dubrovnik: 'jom', category: 'historical_archaic', notes: '17. st.; dativ zamjenice ona', registerScope: ['classical'] },
+  { standard: 'kažem', dubrovnik: 'velim', category: 'historical_archaic', notes: '17. st.; 1. l. jd. od veljeti', registerScope: ['classical'] },
+  { standard: 'velju', dubrovnik: 'velju', category: 'historical_archaic', notes: '17. st.; arhaično 1. l. jd. od veljeti', registerScope: ['classical'] },
+  { standard: 'kći', dubrovnik: 'kći', category: 'historical_archaic', notes: '17. st.; dubrovački izgovor ktɕî', registerScope: ['classical'] },
+  { standard: 'ci', dubrovnik: 'ci', category: 'historical_archaic', notes: '17. st.; reducirani oblik od kći', registerScope: ['classical'] },
+  { standard: 'kcer', dubrovnik: 'kcer', category: 'historical_archaic', notes: '17. st.; akuzativ od kći', registerScope: ['classical'] },
+  { standard: 'kceri', dubrovnik: 'kceri', category: 'historical_archaic', notes: '17. st.; dativ od kći', registerScope: ['classical'] },
+  { standard: 'dne', dubrovnik: 'dne', category: 'historical_archaic', notes: '17. st.; genitiv jednine od dan', registerScope: ['classical'] },
+  { standard: 'dnevi', dubrovnik: 'dnevi', category: 'historical_archaic', notes: '17. st.; genitiv množine od dan', registerScope: ['classical'] },
+  { standard: 'dni', dubrovnik: 'dni', category: 'historical_archaic', notes: '17. st.; dvojina od dan', registerScope: ['classical'] },
+  { standard: 'dana', dubrovnik: 'dana', category: 'historical_archaic', notes: '17. st.; genitiv množine od dan (dâːnaː)', registerScope: ['classical'] },
+  { standard: 'bratučedam', dubrovnik: 'bratučedam', category: 'historical_archaic', notes: '17. st.; dativ množine od bratučed', registerScope: ['classical'] },
+  { standard: 'nepućam', dubrovnik: 'nepućam', category: 'historical_archaic', notes: '17. st.; dativ množine od nepuća', registerScope: ['classical'] },
+  { standard: 'kmetima', dubrovnik: 'kmetima', category: 'historical_archaic', notes: '17. st.; dativ množine od kmet (kratka množina)', registerScope: ['classical'] },
+  { standard: 'sinom', dubrovnik: 'sinom', category: 'historical_archaic', notes: '17. st.; dativ množine od sin (kratka množina)', registerScope: ['classical'] },
+  { standard: 'haljin', dubrovnik: 'haljin', category: 'historical_archaic', notes: '17. st.; genitiv množine od haljina (nulti nastavak)', registerScope: ['classical'] },
+  { standard: 'imetim', dubrovnik: 'imetim', category: 'historical_archaic', notes: '17. st.; instrumental od pamet', registerScope: ['classical'] },
+  { standard: 'rukome', dubrovnik: 'rukome', category: 'historical_archaic', notes: '17. st.; instrumental od ruka', registerScope: ['classical'] },
+  { standard: 'kondicijonima', dubrovnik: 'kondicijonima', category: 'historical_archaic', notes: '18. st.; dativ množine od kondicija', registerScope: ['classical'] },
+  { standard: 'kreditima', dubrovnik: 'kreditima', category: 'historical_archaic', notes: '18. st.; dativ množine od kredit', registerScope: ['classical'] },
 ];
 
 /**
- * Fast lookup map for single-word replacement (case-insensitive).
+ * Truncated vernacular infinitive -> full PDF PLS infinitive map for IPA hydration.
+ */
+const INFINITIVE_PHONEME_ALIASES: Record<string, string> = {
+  afitavat: 'afitavati',
+  balat: 'balati',
+  finut: 'finuti',
+  kantat: 'kantati',
+  regalat: 'regalati',
+  teglit: 'tegliti',
+};
+
+/**
+ * Master bidirectional lexical database hydrated with IPA, era, origin, and accent paradigm metadata
+ * from DUBROVNIK_PHONEMIC_LEXICON.
+ */
+export const DUBROVNIK_DICTIONARY: DubrovnikLexicalEntry[] = RAW_DUBROVNIK_DICTIONARY.map((entry) => {
+  const exact =
+    lookupDubrovnikPhoneme(entry.dubrovnik) ??
+    (INFINITIVE_PHONEME_ALIASES[entry.dubrovnik.toLowerCase()]
+      ? lookupDubrovnikPhoneme(INFINITIVE_PHONEME_ALIASES[entry.dubrovnik.toLowerCase()])
+      : undefined);
+
+  if (!exact) return entry;
+
+  return {
+    ...entry,
+    ipa: entry.ipa ?? exact.ipa,
+    era: entry.era ?? exact.era,
+    origin: entry.origin ?? exact.origin,
+    accentParadigm: entry.accentParadigm ?? exact.accentParadigm,
+    englishGloss: entry.englishGloss ?? exact.englishGloss,
+  };
+});
+
+/**
+ * Case-sensitive lookup map for proper nouns that collide with common nouns (e.g., 'Luka' -> 'Luko' vs 'luka' -> 'porat').
+ */
+export const CASE_SENSITIVE_STANDARD_TO_DUBROVNIK_MAP: Map<string, string> = new Map(
+  DUBROVNIK_DICTIONARY.filter((e) => e.caseSensitive && !e.registerScope).map((e) => [
+    e.standard,
+    e.dubrovnik,
+  ])
+);
+
+/**
+ * Fast lookup map for general single-word replacement (case-insensitive, excludes case-sensitive
+ * proper-noun collisions and classical-only archaisms so contemporary speech stays clean).
  */
 export const STANDARD_TO_DUBROVNIK_MAP: Map<string, string> = new Map(
-  DUBROVNIK_DICTIONARY.map((e) => [e.standard.toLowerCase(), e.dubrovnik])
+  DUBROVNIK_DICTIONARY.filter((e) => !e.caseSensitive && !e.registerScope).map((e) => [
+    e.standard.toLowerCase(),
+    e.dubrovnik,
+  ])
 );
+
+/**
+ * Register-scoped lookup map for classical (16th–18th C. Držić/Gundulić/historical) replacements.
+ */
+export const CLASSICAL_STANDARD_TO_DUBROVNIK_MAP: Map<string, string> = new Map(
+  DUBROVNIK_DICTIONARY.filter((e) => e.registerScope?.includes('classical')).map((e) => [
+    e.standard.toLowerCase(),
+    e.dubrovnik,
+  ])
+);
+
+/**
+ * Resolves a single standard Croatian word into its authentic Dubrovnik equivalent
+ * with case-sensitive proper-noun precedence and register awareness.
+ */
+export function lookupDubrovnikReplacement(
+  word: string,
+  register: DubrovnikRegister = 'contemporary'
+): string | undefined {
+  if (!word) return undefined;
+
+  // 1. Exact case-sensitive proper noun match (e.g., 'Luka' -> 'Luko')
+  const exactProper = CASE_SENSITIVE_STANDARD_TO_DUBROVNIK_MAP.get(word);
+  if (exactProper) return exactProper;
+
+  const lower = word.toLowerCase();
+
+  // 2. Register-scoped classical archaisms when in 'classical' register
+  if (register === 'classical') {
+    const classical = CLASSICAL_STANDARD_TO_DUBROVNIK_MAP.get(lower);
+    if (classical) return classical;
+  }
+
+  // 3. General contemporary/traditional Dubrovnik vernacular map
+  return STANDARD_TO_DUBROVNIK_MAP.get(lower);
+}
 
 /**
  * Multi-word authentic Ragusan idiomatic phrase mappings.

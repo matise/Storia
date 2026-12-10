@@ -62,7 +62,7 @@ import { ChatMessageFeed } from '../agent/ChatMessageFeed';
 import { ChatComposer } from '../agent/ChatComposer';
 
 export interface AgentDockProps {
-  width?: number;
+  width?: number | string;
 }
 
 export const AgentDock: React.FC<AgentDockProps> = ({ width = 360 }) => {

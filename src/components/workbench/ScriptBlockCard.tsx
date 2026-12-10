@@ -43,6 +43,7 @@ import { getActivePreviewElapsedSec } from '../../core/dsp/LiveAudioPreviewer';
 import { WaveformCanvas } from './WaveformCanvas';
 import { UnifiedScriptEditor } from './UnifiedScriptEditor';
 import { generateBlockThemeStyle } from '../../core/theme/scriptBlockTheme';
+import { useUiProfile } from '../../hooks/useUiProfile';
 
 interface ScriptBlockCardProps {
   block: ScriptBlock;
@@ -70,6 +71,7 @@ export const ScriptBlockCard: React.FC<ScriptBlockCardProps> = ({
   onScrubStateChange,
 }) => {
   const { t } = useTranslation();
+  const uiProfile = useUiProfile();
   const selectBlock = useStoriaStore((s) => s.selectBlock);
   const selectedBlockIds = useStoriaStore((s) => s.selectedBlockIds);
   const toggleBlockSelection = useStoriaStore((s) => s.toggleBlockSelection);
@@ -230,13 +232,24 @@ export const ScriptBlockCard: React.FC<ScriptBlockCardProps> = ({
         {t('ttsOk')}
       </span>
     ) : block.ttsStatus === 'stale' ? (
-      <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-amber-950/70 border border-amber-700/60 text-amber-300">
-        {t('ttsStale')}
+      <span
+        className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold border ${
+          block.lastTtsError
+            ? 'bg-rose-950/70 border-rose-700/60 text-rose-300'
+            : 'bg-amber-950/70 border-amber-700/60 text-amber-300'
+        }`}
+        title={block.lastTtsError || undefined}
+      >
+        {block.lastTtsError ? 'ERR' : t('ttsStale')}
       </span>
     ) : block.ttsStatus === 'rendering' ? (
       <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-indigo-950/80 border border-indigo-600/60 text-indigo-300 flex items-center gap-1">
         <Loader2 className="w-2.5 h-2.5 animate-spin" />
-        <span>{t('ttsRendering')}</span>
+        <span>
+          {block.ttsProgressLabel
+            ? `${t('ttsRendering')} (${block.ttsProgressLabel})`
+            : t('ttsRendering')}
+        </span>
       </span>
     ) : (
       <span className="px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-slate-900 border border-slate-800 text-slate-400">
@@ -318,8 +331,13 @@ export const ScriptBlockCard: React.FC<ScriptBlockCardProps> = ({
         borderLeftWidth: '3.5px',
         boxShadow: themeStyle.boxShadow,
       }}
-      className={`rounded-md border transition-all ${isCollapsed ? 'px-2.5 py-1.5' : 'px-2.5 py-2'
-        }`}
+      className={`rounded-md border transition-all [container-type:inline-size] ${
+        isCollapsed
+          ? 'px-2 py-1'
+          : uiProfile.density === 'compact'
+            ? 'px-2 py-1.5'
+            : 'px-2.5 py-2'
+      }`}
     >
       {/* 1. Collapsed Mode: Single Clean Compact Summary Strip */}
       {isCollapsed ? (
@@ -1075,9 +1093,9 @@ export const ScriptBlockCard: React.FC<ScriptBlockCardProps> = ({
             />
           </div>
 
-          {/* Bottom Strip: DOD Canvas 2D SoA Waveform, Audition/Render, Regenerate/Waveform/Delete Audio Tools, Pause & Timing */}
-          <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 pt-1.5 border-t border-slate-800/60 text-xs">
-            <div className="flex items-center gap-2 flex-1 min-w-0">
+          {/* Bottom Strip: DOD Canvas 2D SoA Waveform, Audition/Render, Pause & Timing (overlap-proof flex-wrap) */}
+          <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 pt-1.5 border-t border-slate-800/60 text-xs">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 flex-1 min-w-[200px]">
               <WaveformCanvas
                 peaks={block.waveformPeaks}
                 fallbackSeed={`${block.id}_${block.text}`}
@@ -1094,7 +1112,11 @@ export const ScriptBlockCard: React.FC<ScriptBlockCardProps> = ({
                 isRenderedAudio={hasGeneratedAudioOrPeaks}
                 blockId={block.id}
                 durationSec={durationSec}
-                height={44}
+                height={
+                  hasGeneratedAudioOrPeaks
+                    ? uiProfile.waveformHeightRendered
+                    : uiProfile.waveformHeightUnrendered
+                }
                 isPlaying={isPlayingThisBlock || isActivePlayheadBlock}
                 showTransportControls={true}
                 playTooltip={t('blockWaveformPlayTooltip')}
@@ -1185,7 +1207,7 @@ export const ScriptBlockCard: React.FC<ScriptBlockCardProps> = ({
             </div>
 
             {/* Trailing Pause & Timeline Interval Metadata */}
-            <div className="flex items-center gap-3 font-mono text-[11px] text-slate-400">
+            <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400 shrink-0 whitespace-nowrap">
               <label className="flex items-center gap-1">
                 <Clock className="w-3 h-3 text-slate-500" />
                 <span>{t('pauseMsLabel')}:</span>

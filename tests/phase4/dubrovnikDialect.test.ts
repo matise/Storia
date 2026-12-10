@@ -2,7 +2,16 @@ import { describe, expect, it } from 'vitest';
 import {
   DUBROVNIK_DICTIONARY,
   STANDARD_TO_DUBROVNIK_MAP,
+  CLASSICAL_STANDARD_TO_DUBROVNIK_MAP,
+  CASE_SENSITIVE_STANDARD_TO_DUBROVNIK_MAP,
+  lookupDubrovnikReplacement,
 } from '../../src/core/dubrovnik/dubrovnikDictionary';
+import {
+  DUBROVNIK_PHONEMIC_LEXICON,
+  lookupDubrovnikPhoneme,
+  extractDubrovnikPhonemes,
+  generateDubrovnikPlsXml,
+} from '../../src/core/dubrovnik/dubrovnikPhonemicLexicon';
 import {
   contractDiphthongs,
   insertEpentheticJ,
@@ -208,5 +217,147 @@ describe('Dubrovnik Vernacular (Raguzejski idiom) Extension', () => {
     });
 
     expect(adapted.culturalNotes).toContain('dubrovačkom govoru');
+  });
+
+  it('contains all 245 PDF master lexicon entries plus 38 phonology/IPA entries with clean NFC IPA', () => {
+    const masterEntries = DUBROVNIK_PHONEMIC_LEXICON.filter((e) => e.inMasterPls);
+    const coreEntries = DUBROVNIK_PHONEMIC_LEXICON.filter((e) => !e.inMasterPls);
+
+    expect(masterEntries.length).toBe(245);
+    expect(coreEntries.length).toBe(38);
+    expect(DUBROVNIK_PHONEMIC_LEXICON.length).toBe(283);
+
+    // Every IPA entry must be non-empty, NFC normalized, and free of OCR whitespace artifacts
+    for (const entry of DUBROVNIK_PHONEMIC_LEXICON) {
+      expect(entry.ipa.length).toBeGreaterThan(0);
+      expect(entry.ipa).toBe(entry.ipa.normalize('NFC'));
+      expect(entry.ipa).not.toMatch(/\s/);
+    }
+
+    // Spot-check Ligorio vowel split & accent paradigm minimal pairs
+    expect(lookupDubrovnikPhoneme('pộ')?.ipa).toBe('poː');
+    expect(lookupDubrovnikPhoneme('pô')?.ipa).toBe('pɔː');
+    expect(lookupDubrovnikPhoneme('Dubrovnik')?.ipa).toBe('dûbroːʋniːk');
+    expect(lookupDubrovnikPhoneme('gavrana')?.accentParadigm).toBe('a');
+    expect(lookupDubrovnikPhoneme('goluba')?.accentParadigm).toBe('c');
+    expect(lookupDubrovnikPhoneme('golub')?.ipa).toBe('gɔ̂luːb');
+  });
+
+  it('transfers every grounded PDF match into DUBROVNIK_DICTIONARY with IPA hydration and fixes audit bugs', () => {
+    // 1. All newly transferred modern vernacular matches
+    expect(STANDARD_TO_DUBROVNIK_MAP.get('lopta')).toBe('balun');
+    expect(STANDARD_TO_DUBROVNIK_MAP.get('kupka')).toBe('banja');
+    expect(STANDARD_TO_DUBROVNIK_MAP.get('komadić')).toBe('bokun');
+    expect(STANDARD_TO_DUBROVNIK_MAP.get('farba')).toBe('pitura');
+    expect(STANDARD_TO_DUBROVNIK_MAP.get('ostao')).toBe('osto');
+    expect(STANDARD_TO_DUBROVNIK_MAP.get('dar')).toBe('regal');
+
+    // 2. Fixed luka vs Luka collision
+    expect(STANDARD_TO_DUBROVNIK_MAP.get('luka')).toBe('porat');
+    expect(CASE_SENSITIVE_STANDARD_TO_DUBROVNIK_MAP.get('Luka')).toBe('Luko');
+    expect(lookupDubrovnikReplacement('luka')).toBe('porat');
+    expect(lookupDubrovnikReplacement('Luka')).toBe('Luko');
+
+    // 3. Fixed category & corrupted note bugs
+    const ogrlicu = DUBROVNIK_DICTIONARY.find((e) => e.standard === 'ogrlicu');
+    expect(ogrlicu?.category).toBe('clothing_personal');
+    const vitelji = DUBROVNIK_DICTIONARY.find((e) => e.dubrovnik === 'vitelji');
+    expect(vitelji?.notes).not.toMatch(/[\u3040-\u9FFF]/);
+    expect(vitelji?.ipa).toBe("ʋi'tɛʎi");
+
+    // 4. Every PDF master PLS entry (accounting for truncated -t infinitives) is covered in DUBROVNIK_DICTIONARY
+    const dictDubSet = new Set(DUBROVNIK_DICTIONARY.map((e) => e.dubrovnik.toLowerCase()));
+    const truncatedInfinitives: Record<string, string> = {
+      afitavati: 'afitavat',
+      balati: 'balat',
+      finuti: 'finut',
+      kantati: 'kantat',
+      regalati: 'regalat',
+      tegliti: 'teglit',
+    };
+    const masterEntries = DUBROVNIK_PHONEMIC_LEXICON.filter((e) => e.inMasterPls);
+    const uncovered = masterEntries.filter((e) => {
+      const lower = e.grapheme.toLowerCase();
+      return !dictDubSet.has(lower) && !dictDubSet.has(truncatedInfinitives[lower] ?? '');
+    });
+    expect(uncovered).toEqual([]);
+
+    // 5. Hydrated IPA & accent paradigm metadata on existing & new entries
+    const pantaruo = DUBROVNIK_DICTIONARY.find((e) => e.dubrovnik === 'pantaruo');
+    expect(pantaruo?.ipa).toBe("panta'ruɔ");
+    expect(pantaruo?.origin).toBe('italianism');
+    const greben = DUBROVNIK_DICTIONARY.find((e) => e.dubrovnik === 'greben');
+    expect(greben?.ipa).toBe('grêbeːn');
+    expect(greben?.accentParadigm).toBe('c');
+
+    // 6. Zero duplicate standard keys within non-case-sensitive contemporary map
+    const seen = new Set<string>();
+    for (const entry of DUBROVNIK_DICTIONARY.filter((e) => !e.caseSensitive && !e.registerScope)) {
+      const key = entry.standard.toLowerCase();
+      expect(seen.has(key)).toBe(false);
+      seen.add(key);
+    }
+  });
+
+  it('scopes 16th-18th C. archaisms to classical register without polluting contemporary speech', () => {
+    expect(CLASSICAL_STANDARD_TO_DUBROVNIK_MAP.get('prikladno')).toBe('adato');
+    expect(CLASSICAL_STANDARD_TO_DUBROVNIK_MAP.get('melankoličan')).toBe('malankonik');
+    expect(CLASSICAL_STANDARD_TO_DUBROVNIK_MAP.get('kažem')).toBe('velim');
+
+    const modernSentence = 'Luka je ostao u gradu, kupio je loptu i komadić kruha, a luka je mirna.';
+    const contemporary = transformToDubrovnikDialect(modernSentence, 'contemporary');
+    expect(contemporary).toContain('Luko');
+    expect(contemporary).toContain('osto');
+    expect(contemporary).toContain('balun');
+    expect(contemporary).toContain('bokun');
+    expect(contemporary).toContain('porat');
+
+    const archaicCandidate = 'Kažem da je sav melankoličan i prikladno je čekati četiri dana.';
+    const contempOut = transformToDubrovnikDialect(archaicCandidate, 'contemporary');
+    expect(contempOut.toLowerCase()).not.toContain('malankonik');
+    expect(contempOut.toLowerCase()).not.toContain('četire');
+    expect(contempOut.toLowerCase()).not.toContain('adato');
+
+    const classicalOut = transformToDubrovnikDialect(archaicCandidate, 'classical');
+    expect(classicalOut.toLowerCase()).toContain('velim');
+    expect(classicalOut.toLowerCase()).toContain('vas');
+    expect(classicalOut.toLowerCase()).toContain('malankonik');
+    expect(classicalOut.toLowerCase()).toContain('adato');
+    expect(classicalOut.toLowerCase()).toContain('četire');
+  });
+
+  it('generates valid W3C PLS 1.0 XML and extracts phonemes from Dubrovnik dialogue', () => {
+    const plsFull = generateDubrovnikPlsXml({ includeCapitalizedVariants: true });
+    expect(plsFull).toContain('<?xml version="1.0" encoding="UTF-8"?>');
+    expect(plsFull).toContain('alphabet="ipa" xml:lang="hr-HR"');
+    expect(plsFull).toContain('<grapheme>Dubrovnik</grapheme>');
+    expect(plsFull).toContain('<grapheme>dubrovnik</grapheme>');
+    expect(plsFull).toContain('<phoneme>dûbroːʋniːk</phoneme>');
+    expect(plsFull).toContain('<grapheme>furesti</grapheme>');
+    expect(plsFull).toContain('<grapheme>Furesti</grapheme>');
+
+    const plsMasterOnly = generateDubrovnikPlsXml({ masterPlsOnly: true });
+    const lexemeCount = (plsMasterOnly.match(/<lexeme>/g) ?? []).length;
+    expect(lexemeCount).toBe(245);
+
+    const extracted = extractDubrovnikPhonemes('Svi smo mi furesti u Dubrovnik butiga.');
+    expect(extracted.map((x) => x.word)).toEqual(['furesti', 'Dubrovnik', 'butiga']);
+    expect(extracted[0].entry.ipa).toBe("fu'rɛʃti");
+  });
+
+  it('normalizes Slavicist pitch-accent diacritics in prepareDubrovnikTtsText while preserving Croatian č/ć/ž/š/đ', () => {
+    const input = 'Grậd, Vláho, pộ, pô, gȁvrān, gȍlūb, žèna, nòga, rúka, čeljad, đardin, šesan.';
+    const normalized = prepareDubrovnikTtsText(input);
+    expect(normalized).toContain('Grad');
+    expect(normalized).toContain('Vlaho');
+    expect(normalized).toContain('po, po');
+    expect(normalized).toContain('gavran');
+    expect(normalized).toContain('golub');
+    expect(normalized).toContain('žena');
+    expect(normalized).toContain('noga');
+    expect(normalized).toContain('ruka');
+    expect(normalized).toContain('čeljad');
+    expect(normalized).toContain('đardin');
+    expect(normalized).toContain('šesan');
   });
 });

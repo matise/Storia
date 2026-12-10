@@ -69,8 +69,22 @@ export function hydrateProjectTimeline(parsed: Project): Project {
       }))
     : [];
 
+  const sanitizedBlocks = Array.isArray(parsed.blocks)
+    ? parsed.blocks.map((b) => ({
+        ...b,
+        ttsStatus:
+          b.ttsStatus === 'rendering'
+            ? b.generatedAudioUrl
+              ? ('ok' as const)
+              : ('stale' as const)
+            : b.ttsStatus,
+        lastTtsError: undefined,
+        ttsProgressLabel: undefined,
+      }))
+    : [];
+
   const { blocks } = recalculateProjectTimeline(
-    parsed.blocks,
+    sanitizedBlocks,
     sanitizedSpeakers,
     parsed.metadata?.targetWpm ?? 140
   );
@@ -172,6 +186,7 @@ export function loadInitialSettings(defaultProjectId: string): AppSettings {
   return {
     uiLanguage: 'en',
     theme: 'dark',
+    uiProfile: 'auto',
     activeProjectId: defaultProjectId,
     audioBufferSize: 128,
   };
@@ -200,7 +215,22 @@ function sanitizeContextBlocksForStorage(
 export function stripPeaksForStorage(project: Project): Project {
   return {
     ...project,
-    blocks: project.blocks.map(({ waveformPeaks: _wp, ...rest }) => rest),
+    blocks: project.blocks.map(
+      ({
+        waveformPeaks: _wp,
+        lastTtsError: _err,
+        ttsProgressLabel: _prog,
+        ...rest
+      }) => ({
+        ...rest,
+        ttsStatus:
+          rest.ttsStatus === 'rendering'
+            ? rest.generatedAudioUrl
+              ? ('ok' as const)
+              : ('stale' as const)
+            : rest.ttsStatus,
+      })
+    ),
     agentConversations: project.agentConversations?.map((conv) => ({
       ...conv,
       contextBlocks: sanitizeContextBlocksForStorage(conv.contextBlocks) ?? [],

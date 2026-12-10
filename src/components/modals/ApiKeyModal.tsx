@@ -1,7 +1,11 @@
 import React from 'react';
 import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
   Database,
   KeyRound,
+  Loader2,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -18,6 +22,10 @@ import {
 import { useStoriaStore } from '../../store/useStoriaStore';
 import { useTranslation } from '../../i18n/useTranslation';
 import { getApiKey } from '../../core/storage/keyVault';
+import {
+  GeminiTtsProbeResult,
+  probeGeminiTtsModel,
+} from '../../services/geminiTtsService';
 
 export const ApiKeyModal: React.FC = () => {
   const { t } = useTranslation();
@@ -37,6 +45,10 @@ export const ApiKeyModal: React.FC = () => {
   const [selectedTtsModel, setSelectedTtsModel] = React.useState<GeminiTtsModelId>(
     project.aiSettings.ttsModel
   );
+  const [isProbingTts, setIsProbingTts] = React.useState(false);
+  const [probeResult, setProbeResult] = React.useState<GeminiTtsProbeResult | null>(
+    null
+  );
 
   React.useEffect(() => {
     if (isApiKeyModalOpen) {
@@ -44,6 +56,8 @@ export const ApiKeyModal: React.FC = () => {
       setSelectedProvider(ttsProvider);
       setSelectedTextModel(project.aiSettings.textModel);
       setSelectedTtsModel(project.aiSettings.ttsModel);
+      setProbeResult(null);
+      setIsProbingTts(false);
     }
   }, [
     isApiKeyModalOpen,
@@ -51,6 +65,21 @@ export const ApiKeyModal: React.FC = () => {
     project.aiSettings.textModel,
     project.aiSettings.ttsModel,
   ]);
+
+  const handleProbeTtsModel = async () => {
+    setIsProbingTts(true);
+    setProbeResult(null);
+    try {
+      const res = await probeGeminiTtsModel({
+        apiKey: keyInput,
+        modelId: selectedTtsModel,
+        language: project.defaultLanguage,
+      });
+      setProbeResult(res);
+    } finally {
+      setIsProbingTts(false);
+    }
+  };
 
   if (!isApiKeyModalOpen) return null;
 
@@ -201,16 +230,37 @@ export const ApiKeyModal: React.FC = () => {
             </div>
 
             <div className="space-y-1">
-              <label className="text-[10px] text-slate-400 uppercase font-semibold block">
-                {t('geminiTtsModelPickerLabel')}
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[10px] text-slate-400 uppercase font-semibold block">
+                  {t('geminiTtsModelPickerLabel')}
+                </label>
+                {selectedProvider === 'gemini_tts' && (
+                  <button
+                    type="button"
+                    data-testid="probe-tts-model-btn"
+                    disabled={isProbingTts || keyInput.trim().length < 16}
+                    onClick={() => void handleProbeTtsModel()}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-indigo-900/70 border border-slate-700 hover:border-indigo-500/70 text-[10px] font-mono text-indigo-300 disabled:opacity-40 cursor-pointer transition-colors"
+                  >
+                    {isProbingTts ? (
+                      <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                    ) : (
+                      <Activity className="w-2.5 h-2.5" />
+                    )}
+                    <span>
+                      {project.defaultLanguage === 'hr' ? 'Testiraj TTS' : 'Test TTS'}
+                    </span>
+                  </button>
+                )}
+              </div>
               {selectedProvider === 'gemini_tts' ? (
                 <select
                   data-testid="modal-tts-model-select"
                   value={selectedTtsModel}
-                  onChange={(e) =>
-                    setSelectedTtsModel(e.target.value as GeminiTtsModelId)
-                  }
+                  onChange={(e) => {
+                    setSelectedTtsModel(e.target.value as GeminiTtsModelId);
+                    setProbeResult(null);
+                  }}
                   className="w-full bg-slate-950 border border-slate-800 rounded-md px-2.5 py-1.5 text-xs font-mono text-indigo-300 focus:outline-none focus:border-indigo-500"
                 >
                   {GEMINI_TTS_MODELS.map((m) => (
@@ -226,6 +276,45 @@ export const ApiKeyModal: React.FC = () => {
               )}
             </div>
           </div>
+
+          {/* TTS Model Probe Diagnostic Result */}
+          {selectedProvider === 'gemini_tts' && probeResult && (
+            <div
+              data-testid="tts-probe-result"
+              className={`p-2.5 rounded-lg border text-[11px] flex items-start justify-between gap-2 ${
+                probeResult.ok
+                  ? 'bg-emerald-950/50 border-emerald-700/60 text-emerald-200'
+                  : 'bg-rose-950/50 border-rose-700/60 text-rose-200'
+              }`}
+            >
+              <div className="flex items-start gap-2">
+                {probeResult.ok ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                )}
+                <div className="space-y-0.5">
+                  <div className="font-mono font-semibold">{probeResult.modelId}</div>
+                  <div className="leading-relaxed opacity-90">{probeResult.message}</div>
+                </div>
+              </div>
+              {!probeResult.ok &&
+                selectedTtsModel !== 'gemini-2.5-flash-preview-tts' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedTtsModel('gemini-2.5-flash-preview-tts');
+                      setProbeResult(null);
+                    }}
+                    className="px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-[10px] shrink-0 cursor-pointer"
+                  >
+                    {project.defaultLanguage === 'hr'
+                      ? 'Koristi Flash TTS'
+                      : 'Use Flash TTS'}
+                  </button>
+                )}
+            </div>
+          )}
 
           {/* Footer */}
           <div className="pt-3 border-t border-slate-800 flex items-center justify-between">

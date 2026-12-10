@@ -20,11 +20,251 @@ import {
   normalizeCroatianUnicode,
   prepareTextForTts,
 } from '../core/tts/croatianTextNormalizer';
-import { callGeminiGenerateContent } from './geminiClient';
+import {
+  FLASH_TTS_MAX_CHUNK_CHARS,
+  PRO_TTS_MAX_CHUNK_CHARS,
+  splitTextForTts,
+} from '../core/tts/ttsTextChunker';
+import {
+  callGeminiGenerateContent,
+  GeminiCallResult,
+  GeminiErrorCode,
+} from './geminiClient';
 
 export const DEFAULT_TTS_SAMPLE_RATE = 48000;
 export const GEMINI_NATIVE_TTS_SAMPLE_RATE = 24000;
 export const DEFAULT_PEAKS_PER_SECOND = 100;
+
+export class GeminiTtsError extends Error {
+  readonly errorCode?: GeminiErrorCode;
+  readonly status?: number;
+  readonly finishReason?: string;
+  readonly promptBlockReason?: string;
+  readonly modelId?: string;
+  readonly isQuotaExhaustedZero: boolean;
+
+  constructor(
+    message: string,
+    meta?: {
+      errorCode?: GeminiErrorCode;
+      status?: number;
+      finishReason?: string;
+      promptBlockReason?: string;
+      modelId?: string;
+      isQuotaExhaustedZero?: boolean;
+    }
+  ) {
+    super(message);
+    this.name = 'GeminiTtsError';
+    this.errorCode = meta?.errorCode;
+    this.status = meta?.status;
+    this.finishReason = meta?.finishReason;
+    this.promptBlockReason = meta?.promptBlockReason;
+    this.modelId = meta?.modelId;
+    this.isQuotaExhaustedZero = meta?.isQuotaExhaustedZero === true;
+  }
+}
+
+export interface TtsSynthesisProgress {
+  chunkIndex: number;
+  totalChunks: number;
+  phase: 'synthesizing' | 'retrying_minimal' | 'stitching';
+}
+
+export interface GeminiTtsProbeResult {
+  ok: boolean;
+  modelId: GeminiTtsModelId;
+  status: number;
+  latencyMs: number;
+  sampleRate?: number;
+  audioBytes?: number;
+  errorCode?: GeminiErrorCode;
+  finishReason?: string;
+  isQuotaExhaustedZero?: boolean;
+  message: string;
+}
+
+/**
+ * Computes an adaptive per-request timeout based on spoken character count and TTS model tier.
+ * - Flash: 90s base + 50ms/char (capped at 180s)
+ * - Pro:   120s base + 80ms/char (capped at 240s)
+ */
+export function computeAdaptiveTtsTimeoutMs(
+  charCount: number,
+  ttsModel: GeminiTtsModelId = 'gemini-2.5-flash-preview-tts'
+): number {
+  const safeChars = Math.max(0, charCount);
+  const isPro = ttsModel.includes('-pro-');
+  if (isPro) {
+    return Math.min(240_000, Math.max(120_000, 120_000 + safeChars * 80));
+  }
+  return Math.min(180_000, Math.max(90_000, 90_000 + safeChars * 50));
+}
+
+/**
+ * Builds a concise, Gemini 2.5 TTS-compatible directing prefix.
+ * Avoids verbose multi-speaker transcripts and long LLM persona essays that trigger
+ * `finishReason: 'OTHER'` or empty audio streams on `gemini-2.5-pro-preview-tts`.
+ */
+export function buildConciseTtsPrompt({
+  spokenText,
+  speaker,
+  language,
+  localizedCues,
+  ttsModel,
+}: {
+  spokenText: string;
+  speaker?: Speaker;
+  language: SupportedLanguage;
+  localizedCues: string[];
+  ttsModel: GeminiTtsModelId;
+}): string {
+  const styleSegments: string[] = [];
+
+  if (speaker?.voice.stylePrompt?.trim()) {
+    styleSegments.push(speaker.voice.stylePrompt.trim().slice(0, 140));
+  }
+  if (speaker?.actingNotes?.trim() && !ttsModel.includes('-pro-')) {
+    styleSegments.push(speaker.actingNotes.trim().slice(0, 120));
+  }
+  if (localizedCues.length > 0 && (speaker?.voice.enableDirectorNotes ?? true)) {
+    styleSegments.push(localizedCues.join(', ').slice(0, 120));
+  }
+
+  const styleSummary = styleSegments.filter(Boolean).join('; ');
+
+  if (language === 'hr') {
+    const header = styleSummary
+      ? `Izgovori na standardnom hrvatskom jeziku (${styleSummary}):`
+      : `Izgovori naglas na standardnom hrvatskom jeziku:`;
+    return `${header}\n\n${spokenText}`;
+  }
+
+  const header = styleSummary
+    ? `Speak in a ${styleSummary} tone:`
+    : `Read the following aloud naturally in English:`;
+  return `${header}\n\n${spokenText}`;
+}
+
+function decodeBase64Pcm16(base64Audio: string): Int16Array {
+  const binaryAudio = atob(base64Audio);
+  const evenLen = binaryAudio.length - (binaryAudio.length % 2);
+  const bytes = new Uint8Array(evenLen);
+  for (let i = 0; i < evenLen; i++) {
+    bytes[i] = binaryAudio.charCodeAt(i);
+  }
+  return new Int16Array(bytes.buffer);
+}
+
+/**
+ * Stitches multiple Int16 mono PCM chunks with a short 80ms natural breath gap
+ * and 5ms micro-fade at chunk edges to avoid clicks.
+ */
+export function stitchPcm16Chunks(
+  chunks: Int16Array[],
+  sampleRate: number = GEMINI_NATIVE_TTS_SAMPLE_RATE,
+  interChunkGapMs: number = 80
+): Int16Array {
+  if (chunks.length === 0) return new Int16Array(0);
+  if (chunks.length === 1) return chunks[0];
+
+  const gapSamples = Math.max(0, Math.floor((interChunkGapMs / 1000) * sampleRate));
+  const edgeFadeSamples = Math.min(120, Math.floor(0.005 * sampleRate));
+
+  let totalSamples = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    totalSamples += chunks[i].length;
+    if (i < chunks.length - 1) totalSamples += gapSamples;
+  }
+
+  const out = new Int16Array(totalSamples);
+  let offset = 0;
+
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i];
+    out.set(chunk, offset);
+
+    // Apply subtle 5ms edge ramp on stitched boundaries to prevent DC pops
+    const fadeLen = Math.min(edgeFadeSamples, Math.floor(chunk.length / 4));
+    if (i > 0 && fadeLen > 1) {
+      for (let f = 0; f < fadeLen; f++) {
+        out[offset + f] = Math.round(out[offset + f] * (f / fadeLen));
+      }
+    }
+    if (i < chunks.length - 1 && fadeLen > 1) {
+      const endStart = offset + chunk.length - fadeLen;
+      for (let f = 0; f < fadeLen; f++) {
+        out[endStart + f] = Math.round(out[endStart + f] * (1 - f / fadeLen));
+      }
+    }
+
+    offset += chunk.length + (i < chunks.length - 1 ? gapSamples : 0);
+  }
+
+  return out;
+}
+
+function extractAudioFromGeminiResponse(rawResponse: Record<string, unknown>): {
+  base64Audio: string;
+  mimeType: string;
+  timepoints?: Array<{ markName?: string; timeSeconds?: number }>;
+  finishReason?: string;
+  textParts: string[];
+} {
+  const result = rawResponse as {
+    candidates?: Array<{
+      finishReason?: string;
+      content?: {
+        parts?: Array<{
+          text?: string;
+          inlineData?: { data?: string; mimeType?: string };
+        }>;
+      };
+    }>;
+    audioContent?: string;
+    timepoints?: Array<{ markName?: string; timeSeconds?: number }>;
+  };
+
+  const candidate = result?.candidates?.[0];
+  const parts = candidate?.content?.parts ?? [];
+  const audioPart =
+    parts.find(
+      (p) => p?.inlineData?.data && (p.inlineData.mimeType ?? '').startsWith('audio/')
+    ) ?? parts.find((p) => p?.inlineData?.data);
+
+  const textParts = parts
+    .map((p) => (typeof p?.text === 'string' ? p.text.trim() : ''))
+    .filter(Boolean);
+
+  return {
+    base64Audio: audioPart?.inlineData?.data || result?.audioContent || '',
+    mimeType: audioPart?.inlineData?.mimeType || '',
+    timepoints: result?.timepoints,
+    finishReason: candidate?.finishReason,
+    textParts,
+  };
+}
+
+function formatGeminiTtsFailureMessage(
+  apiRes: GeminiCallResult,
+  ttsModel: GeminiTtsModelId,
+  language: SupportedLanguage
+): string {
+  if (apiRes.isQuotaExhaustedZero || apiRes.errorCode === 'QUOTA_EXHAUSTED') {
+    return language === 'hr'
+      ? `Model ${ttsModel} nije dostupan na besplatnom (Free Tier) API planu (quota limit: 0). Aktivirajte naplatu u Google AI Studiju ili prebacite na gemini-2.5-flash-preview-tts.`
+      : `Model ${ttsModel} is not available on the Free Tier (quota limit: 0). Enable billing in Google AI Studio or switch to gemini-2.5-flash-preview-tts.`;
+  }
+  if (apiRes.errorCode === 'TIMEOUT') {
+    return language === 'hr'
+      ? `Isteklo je vrijeme čekanja za ${ttsModel} (${apiRes.errorMessage}). Pokušajte skratiti blok ili koristiti Flash TTS.`
+      : `TTS request timed out on ${ttsModel} (${apiRes.errorMessage}). Try splitting long blocks or using Flash TTS.`;
+  }
+  return (
+    apiRes.errorMessage ||
+    `Gemini TTS error on ${ttsModel} (${apiRes.status || apiRes.errorCode})`
+  );
+}
 
 export interface SynthesisPipelineResult {
   audioBlob: Blob;
@@ -427,13 +667,15 @@ export async function synthesizeGeminiAudioWithPeaks({
   speaker,
   apiKey,
   language,
-  precedingBlocks = [],
-  allSpeakers = [],
+  precedingBlocks: _precedingBlocks = [],
+  allSpeakers: _allSpeakers = [],
   provider = 'gemini_tts',
   ttsModel = 'gemini-2.5-flash-preview-tts',
   speakImmediatelyOnBrowserTts = false,
   forceProcedural = false,
   abortSignal,
+  onProgress,
+  fetchImpl,
 }: {
   block: ScriptBlock;
   speaker?: Speaker;
@@ -446,6 +688,8 @@ export async function synthesizeGeminiAudioWithPeaks({
   speakImmediatelyOnBrowserTts?: boolean;
   forceProcedural?: boolean;
   abortSignal?: AbortSignal;
+  onProgress?: (progress: TtsSynthesisProgress) => void;
+  fetchImpl?: typeof fetch;
 }): Promise<SynthesisPipelineResult> {
   const effectiveProvider: TtsEngineProvider = forceProcedural ? 'browser_tts' : provider;
 
@@ -453,23 +697,16 @@ export async function synthesizeGeminiAudioWithPeaks({
   if (effectiveProvider === 'gemini_tts') {
     const trimmedKey = (apiKey ?? '').trim();
     if (trimmedKey.length < 16) {
-      throw new Error(
+      throw new GeminiTtsError(
         language === 'hr'
           ? 'Nedostaje Gemini API ključ. Unesite API ključ u postavkama ili prebacite na Lokalni Preglednik TTS.'
-          : 'Gemini API key is required for Gemini 2.5 TTS. Please configure your API key or switch to Local Browser TTS.'
+          : 'Gemini API key is required for Gemini 2.5 TTS. Please configure your API key or switch to Local Browser TTS.',
+        { errorCode: 'MISSING_KEY', modelId: ttsModel }
       );
     }
 
     const effectiveLang: SupportedLanguage =
       language === 'hr' || containsCroatianCharacters(block.text) ? 'hr' : 'en';
-
-    const acousticDirective = buildAcousticDirective({
-      block,
-      speaker,
-      language: effectiveLang,
-      precedingBlocks,
-      allSpeakers,
-    });
 
     const rawCues = extractDirectorNotes(block);
     const localizedCues = rawCues
@@ -480,95 +717,175 @@ export async function synthesizeGeminiAudioWithPeaks({
       effectiveLang
     );
 
-    const promptText =
-      effectiveLang === 'hr'
-        ? [
-            `Upute za glasovnu glumu (standardni hrvatski književni izgovor, čisto izgovori hrvatske glasove č, ć, dž, đ, š, ž, lj, nj bez stranog naglaska): ${acousticDirective}`,
-            localizedCues.length > 0 && (speaker?.voice.enableDirectorNotes ?? true)
-              ? `Način izvedbe: ${localizedCues.join(', ')}.`
-              : '',
-            `Pročitaj naglas na hrvatskom jeziku isključivo sljedeći tekst:`,
-            cleanSpoken,
-          ]
-            .filter(Boolean)
-            .join('\n')
-        : [
-            `Audio Directing Instructions: ${acousticDirective}`,
-            localizedCues.length > 0 && (speaker?.voice.enableDirectorNotes ?? true)
-              ? `Delivery style: ${localizedCues.join(', ')}.`
-              : '',
-            `Read the following line aloud in English:`,
-            cleanSpoken,
-          ]
-            .filter(Boolean)
-            .join('\n');
-
-    const apiRes = await callGeminiGenerateContent({
-      modelId: ttsModel,
-      apiKey: trimmedKey,
-      contents: [
-        {
-          parts: [{ text: promptText }],
-        },
-      ],
-      generationConfig: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: {
-              voiceName: normalizeGeminiVoiceName(
-                speaker?.voice.baseVoice,
-                speaker?.gender
-              ),
-            },
-          },
-        },
-      },
-      timeoutMs: 60000,
-      maxRetries: 2,
-      abortSignal,
-    });
-
-    if (!apiRes.ok || !apiRes.rawResponse) {
-      throw new Error(
-        apiRes.errorMessage || `Gemini 2.5 TTS error (${apiRes.status || apiRes.errorCode})`
+    if (!cleanSpoken) {
+      throw new GeminiTtsError(
+        language === 'hr'
+          ? 'Blok nema govornog teksta za sintezu.'
+          : 'Block has no spoken text to synthesize.',
+        { errorCode: 'BAD_REQUEST', modelId: ttsModel }
       );
     }
 
-    const result = apiRes.rawResponse as {
-      candidates?: Array<{
-        content?: {
-          parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }>;
-        };
-      }>;
-      audioContent?: string;
-      timepoints?: Array<{ markName?: string; timeSeconds?: number }>;
-    };
-    const inlineAudioPart = result?.candidates?.[0]?.content?.parts?.find(
-      (p: { inlineData?: { data?: string; mimeType?: string } }) => p?.inlineData?.data
+    const maxChunkChars = ttsModel.includes('-pro-')
+      ? PRO_TTS_MAX_CHUNK_CHARS
+      : FLASH_TTS_MAX_CHUNK_CHARS;
+    const textChunks = splitTextForTts(cleanSpoken, maxChunkChars);
+    const voiceName = normalizeGeminiVoiceName(
+      speaker?.voice.baseVoice,
+      speaker?.gender
     );
-    const base64Audio: string =
-      inlineAudioPart?.inlineData?.data || result?.audioContent || '';
 
-    if (!base64Audio) {
-      throw new Error('Gemini 2.5 TTS returned an empty audio stream.');
+    const generationConfig = {
+      responseModalities: ['AUDIO'],
+      speechConfig: {
+        voiceConfig: {
+          prebuiltVoiceConfig: {
+            voiceName,
+          },
+        },
+      },
+    };
+
+    const chunkPcmList: Int16Array[] = [];
+    let pcmSampleRate = GEMINI_NATIVE_TTS_SAMPLE_RATE;
+    let singleChunkTimepoints: Array<{ markName?: string; timeSeconds?: number }> | undefined;
+
+    for (let idx = 0; idx < textChunks.length; idx++) {
+      const chunkText = textChunks[idx];
+      onProgress?.({
+        chunkIndex: idx + 1,
+        totalChunks: textChunks.length,
+        phase: 'synthesizing',
+      });
+
+      const promptText = buildConciseTtsPrompt({
+        spokenText: chunkText,
+        speaker,
+        language: effectiveLang,
+        localizedCues,
+        ttsModel,
+      });
+
+      const adaptiveTimeoutMs = computeAdaptiveTtsTimeoutMs(
+        chunkText.length,
+        ttsModel
+      );
+
+      let apiRes = await callGeminiGenerateContent({
+        modelId: ttsModel,
+        apiKey: trimmedKey,
+        contents: [{ parts: [{ text: promptText }] }],
+        generationConfig,
+        timeoutMs: adaptiveTimeoutMs,
+        maxRetries: 2,
+        retryBaseDelayMs: 1000,
+        retryOnTimeout: false,
+        maxRetryDelayMs: 65000,
+        abortSignal,
+        fetchImpl,
+      });
+
+      if (!apiRes.ok || !apiRes.rawResponse) {
+        throw new GeminiTtsError(
+          formatGeminiTtsFailureMessage(apiRes, ttsModel, language),
+          {
+            errorCode: apiRes.errorCode,
+            status: apiRes.status,
+            finishReason: apiRes.finishReason,
+            promptBlockReason: apiRes.promptBlockReason,
+            modelId: ttsModel,
+            isQuotaExhaustedZero: apiRes.isQuotaExhaustedZero,
+          }
+        );
+      }
+
+      let extracted = extractAudioFromGeminiResponse(apiRes.rawResponse);
+
+      // Automatic fallback for Pro/Flash when HTTP 200 returns empty audio or finishReason: 'OTHER'
+      if (!extracted.base64Audio) {
+        if (extracted.textParts.length > 0) {
+          console.warn(
+            `[Gemini TTS] ${ttsModel} returned text instead of audio (finishReason=${extracted.finishReason ?? 'unknown'}):`,
+            extracted.textParts.join(' | ')
+          );
+        }
+
+        onProgress?.({
+          chunkIndex: idx + 1,
+          totalChunks: textChunks.length,
+          phase: 'retrying_minimal',
+        });
+
+        apiRes = await callGeminiGenerateContent({
+          modelId: ttsModel,
+          apiKey: trimmedKey,
+          contents: [{ parts: [{ text: chunkText }] }],
+          generationConfig,
+          timeoutMs: adaptiveTimeoutMs,
+          maxRetries: 1,
+          retryBaseDelayMs: 1000,
+          retryOnTimeout: false,
+          maxRetryDelayMs: 65000,
+          abortSignal,
+          fetchImpl,
+        });
+
+        if (!apiRes.ok || !apiRes.rawResponse) {
+          throw new GeminiTtsError(
+            formatGeminiTtsFailureMessage(apiRes, ttsModel, language),
+            {
+              errorCode: apiRes.errorCode,
+              status: apiRes.status,
+              finishReason: apiRes.finishReason,
+              promptBlockReason: apiRes.promptBlockReason,
+              modelId: ttsModel,
+              isQuotaExhaustedZero: apiRes.isQuotaExhaustedZero,
+            }
+          );
+        }
+
+        extracted = extractAudioFromGeminiResponse(apiRes.rawResponse);
+      }
+
+      if (!extracted.base64Audio) {
+        const reasonDetail = [
+          extracted.finishReason ? `finishReason=${extracted.finishReason}` : '',
+          apiRes.promptBlockReason ? `blockReason=${apiRes.promptBlockReason}` : '',
+        ]
+          .filter(Boolean)
+          .join(', ');
+        throw new GeminiTtsError(
+          language === 'hr'
+            ? `${ttsModel} je vratio prazan audio odgovor${reasonDetail ? ` (${reasonDetail})` : ''}.`
+            : `${ttsModel} returned an empty audio stream${reasonDetail ? ` (${reasonDetail})` : ''}.`,
+          {
+            errorCode: 'EMPTY_RESPONSE',
+            status: apiRes.status,
+            finishReason: extracted.finishReason,
+            promptBlockReason: apiRes.promptBlockReason,
+            modelId: ttsModel,
+          }
+        );
+      }
+
+      const rateMatch = /rate=(\d+)/i.exec(extracted.mimeType);
+      if (rateMatch && idx === 0) {
+        pcmSampleRate = parseInt(rateMatch[1], 10);
+      }
+
+      chunkPcmList.push(decodeBase64Pcm16(extracted.base64Audio));
+      if (textChunks.length === 1 && Array.isArray(extracted.timepoints)) {
+        singleChunkTimepoints = extracted.timepoints;
+      }
     }
 
-    // Parse sample rate from mimeType (default 24000 Hz for Gemini 2.5 Flash TTS)
-    const mimeType: string = inlineAudioPart?.inlineData?.mimeType || '';
-    const rateMatch = /rate=(\d+)/i.exec(mimeType);
-    const pcmSampleRate = rateMatch
-      ? parseInt(rateMatch[1], 10)
-      : GEMINI_NATIVE_TTS_SAMPLE_RATE;
+    onProgress?.({
+      chunkIndex: textChunks.length,
+      totalChunks: textChunks.length,
+      phase: 'stitching',
+    });
 
-    const binaryAudio = atob(base64Audio);
-    const evenLen = binaryAudio.length - (binaryAudio.length % 2);
-    const spokenPcmBytes = new Uint8Array(evenLen);
-    for (let i = 0; i < evenLen; i++) {
-      spokenPcmBytes[i] = binaryAudio.charCodeAt(i);
-    }
-
-    const spokenSamples = new Int16Array(spokenPcmBytes.buffer);
+    const spokenSamples = stitchPcm16Chunks(chunkPcmList, pcmSampleRate, 80);
     const pauseMs = Math.max(0, block.pauseAfterMs ?? 0);
     const pauseSampleCount = Math.floor((pauseMs / 1000) * pcmSampleRate);
 
@@ -592,8 +909,8 @@ export async function synthesizeGeminiAudioWithPeaks({
     const totalDurationSec = Number((fullSamples.length / pcmSampleRate).toFixed(3));
     const tokensUsed = Math.ceil(totalDurationSec * AUDIO_TOKENS_PER_SECOND);
 
-    const timepoints: ScriptTimepoint[] = Array.isArray(result.timepoints)
-      ? result.timepoints.map((tp: { markName?: string; timeSeconds?: number }) => ({
+    const timepoints: ScriptTimepoint[] = Array.isArray(singleChunkTimepoints)
+      ? singleChunkTimepoints.map((tp: { markName?: string; timeSeconds?: number }) => ({
           markName: String(tp.markName ?? ''),
           timeSeconds: Number(tp.timeSeconds ?? 0),
         }))
@@ -641,5 +958,113 @@ export async function synthesizeGeminiAudioWithPeaks({
     durationSec: envelope.durationSec,
     providerUsed: 'browser_tts',
     usedProceduralFallback: true,
+  };
+}
+
+/**
+ * Lightweight preflight probe to verify whether the configured Gemini API key and billing tier
+ * can synthesize audio with the selected TTS model (`flash` or `pro`).
+ */
+export async function probeGeminiTtsModel({
+  apiKey,
+  modelId,
+  language = 'en',
+  voiceName = 'Kore',
+  abortSignal,
+  fetchImpl,
+}: {
+  apiKey?: string | null;
+  modelId: GeminiTtsModelId;
+  language?: SupportedLanguage;
+  voiceName?: string;
+  abortSignal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+}): Promise<GeminiTtsProbeResult> {
+  const startedAt = Date.now();
+  const trimmedKey = (apiKey ?? '').trim();
+  if (trimmedKey.length < 16) {
+    return {
+      ok: false,
+      modelId,
+      status: 0,
+      latencyMs: 0,
+      errorCode: 'MISSING_KEY',
+      message:
+        language === 'hr'
+          ? 'Unesite valjani Gemini API ključ prije testiranja.'
+          : 'Enter a valid Gemini API key before testing.',
+    };
+  }
+
+  const probeUtterance = language === 'hr' ? 'Proba zvuka.' : 'Audio check.';
+  const apiRes = await callGeminiGenerateContent({
+    modelId,
+    apiKey: trimmedKey,
+    contents: [{ parts: [{ text: probeUtterance }] }],
+    generationConfig: {
+      responseModalities: ['AUDIO'],
+      speechConfig: {
+        voiceConfig: {
+          prebuiltVoiceConfig: {
+            voiceName: normalizeGeminiVoiceName(voiceName),
+          },
+        },
+      },
+    },
+    timeoutMs: 25_000,
+    maxRetries: 0,
+    retryOnTimeout: false,
+    abortSignal,
+    fetchImpl,
+  });
+
+  const latencyMs = apiRes.latencyMs ?? Date.now() - startedAt;
+
+  if (!apiRes.ok || !apiRes.rawResponse) {
+    return {
+      ok: false,
+      modelId,
+      status: apiRes.status,
+      latencyMs,
+      errorCode: apiRes.errorCode,
+      finishReason: apiRes.finishReason,
+      isQuotaExhaustedZero: apiRes.isQuotaExhaustedZero,
+      message: formatGeminiTtsFailureMessage(apiRes, modelId, language),
+    };
+  }
+
+  const extracted = extractAudioFromGeminiResponse(apiRes.rawResponse);
+  if (!extracted.base64Audio) {
+    const reasonDetail = extracted.finishReason || apiRes.promptBlockReason || 'empty audio';
+    return {
+      ok: false,
+      modelId,
+      status: apiRes.status,
+      latencyMs,
+      errorCode: 'EMPTY_RESPONSE',
+      finishReason: extracted.finishReason,
+      message:
+        language === 'hr'
+          ? `${modelId} je odgovorio (HTTP ${apiRes.status}), ali bez audio zapisa (${reasonDetail}).`
+          : `${modelId} responded (HTTP ${apiRes.status}) with no audio bytes (${reasonDetail}).`,
+    };
+  }
+
+  const rateMatch = /rate=(\d+)/i.exec(extracted.mimeType);
+  const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : GEMINI_NATIVE_TTS_SAMPLE_RATE;
+  const audioBytes = Math.floor((extracted.base64Audio.length * 3) / 4);
+
+  return {
+    ok: true,
+    modelId,
+    status: apiRes.status,
+    latencyMs,
+    sampleRate,
+    audioBytes,
+    finishReason: extracted.finishReason,
+    message:
+      language === 'hr'
+        ? `OK · ${(latencyMs / 1000).toFixed(1)}s · ${(sampleRate / 1000).toFixed(0)} kHz PCM (${Math.round(audioBytes / 1024)} KB)`
+        : `OK · ${(latencyMs / 1000).toFixed(1)}s · ${(sampleRate / 1000).toFixed(0)} kHz PCM (${Math.round(audioBytes / 1024)} KB)`,
   };
 }

@@ -29,9 +29,11 @@ import {
 import { studioTransportEngine, LiveMeterSnapshot } from '../../core/dsp/StudioTransportEngine';
 import { getActivePreviewElapsedSec } from '../../core/dsp/LiveAudioPreviewer';
 import { createBlocksContextBlock } from '../../services/agent/agentContextBuilder';
+import { useUiProfile } from '../../hooks/useUiProfile';
 
 export const ScriptWorkbench: React.FC = () => {
   const { t } = useTranslation();
+  const uiProfile = useUiProfile();
   const project = useStoriaStore((s) => s.project);
   const selectedBlockId = useStoriaStore((s) => s.selectedBlockId);
   const selectedBlockIds = useStoriaStore((s) => s.selectedBlockIds);
@@ -568,7 +570,9 @@ export const ScriptWorkbench: React.FC = () => {
       {showEpisodeBanner && (
         <section
           data-testid="workbench-episode-properties-strip"
-          className="mx-3 mt-2.5 mb-1 rounded-xl border border-indigo-500/45 bg-gradient-to-b from-slate-900 via-slate-900/95 to-slate-950 px-4 py-3 shrink-0 shadow-lg shadow-black/50 ring-1 ring-inset ring-indigo-500/20"
+          className={`mx-2.5 mt-2 mb-1 rounded-xl border border-indigo-500/45 bg-gradient-to-b from-slate-900 via-slate-900/95 to-slate-950 shrink-0 shadow-lg shadow-black/50 ring-1 ring-inset ring-indigo-500/20 ${
+            uiProfile.density === 'compact' ? 'px-3 py-2' : 'px-4 py-2.5'
+          }`}
         >
           <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
             {/* Episode Title */}
@@ -953,7 +957,9 @@ export const ScriptWorkbench: React.FC = () => {
       <div
         ref={scrollContainerRef}
         data-testid="script-blocks-scroll-container"
-        className="flex-1 overflow-y-auto border-t border-slate-800/90 bg-slate-950 p-2.5 sm:p-3 space-y-1.5"
+        className={`flex-1 overflow-y-auto border-t border-slate-800/90 bg-slate-950 ${
+          uiProfile.density === 'compact' ? 'p-2 space-y-1' : 'p-2.5 sm:p-3 space-y-1.5'
+        }`}
       >
         {project.blocks.map((block, index) => {
           const isCurrentPlayheadBlock = bvhHit.block?.id === block.id;

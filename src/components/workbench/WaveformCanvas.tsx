@@ -739,7 +739,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   };
 
   const canvasElement = (
-    <div className="relative flex-1 min-w-[200px] flex items-center h-full">
+    <div className="relative flex-1 min-w-[56px] overflow-hidden flex items-center h-full">
       <canvas
         ref={canvasRef}
         style={{ height: `${height}px` }}
@@ -750,7 +750,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
         onPointerLeave={handlePointerLeave}
         onDoubleClick={handleDoubleClick}
         aria-label="Waveform Scrubber"
-        className={`w-full rounded border transition-colors touch-none ${
+        className={`w-full block rounded border transition-colors touch-none ${
           isRenderedAudio
             ? activeDragHandle || hoverHandle
               ? 'bg-slate-950 border-amber-500/70 cursor-all-scroll shadow-xs shadow-amber-950/40'
@@ -765,9 +765,9 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
               ? `waveform-unrendered-badge-${blockId}`
               : 'waveform-unrendered-badge'
           }
-          className="pointer-events-none absolute inset-0 flex items-center justify-center text-[10px] font-mono text-slate-500 italic select-none"
+          className="pointer-events-none absolute inset-0 flex items-center justify-center px-1.5 text-[10px] font-mono text-slate-500 italic select-none truncate"
         >
-          {t('unrenderedWaveformNotice')}
+          <span className="truncate">{t('unrenderedWaveformNotice')}</span>
         </span>
       )}
 
@@ -822,7 +822,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
           ? `block-waveform-transport-${blockId}`
           : 'block-waveform-transport'
       }
-      className="flex items-center gap-2 bg-slate-950/95 border border-slate-800/90 rounded-lg px-2.5 py-1.5 flex-1 min-w-[260px] shadow-xs"
+      className="flex items-center gap-1.5 bg-slate-950/95 border border-slate-800/90 rounded-lg px-2 py-1 flex-1 min-w-0 overflow-hidden shadow-xs"
     >
       {/* Inline Waveform Play / Pause Button */}
       <button
@@ -835,16 +835,16 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
           onTogglePlay?.();
         }}
         title={playTooltip}
-        className={`p-1.5 rounded transition-colors cursor-pointer ${
+        className={`p-1 rounded transition-colors cursor-pointer shrink-0 ${
           isPlaying
             ? 'bg-emerald-600 text-white'
             : 'bg-slate-900 hover:bg-slate-800 text-emerald-400 border border-slate-800'
         }`}
       >
         {isPlaying ? (
-          <Pause className="w-3.5 h-3.5 fill-current" />
+          <Pause className="w-3 h-3 fill-current" />
         ) : (
-          <Play className="w-3.5 h-3.5 fill-current" />
+          <Play className="w-3 h-3 fill-current" />
         )}
       </button>
 
@@ -859,9 +859,9 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
           onRestart?.();
         }}
         title={restartTooltip}
-        className="p-1.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+        className="p-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer shrink-0"
       >
-        <RotateCcw className="w-3.5 h-3.5" />
+        <RotateCcw className="w-3 h-3" />
       </button>
 
       {/* Volume Gain Knob for Generated Part */}
@@ -908,7 +908,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
         data-testid={
           blockId ? `waveform-timecode-${blockId}` : 'waveform-timecode'
         }
-        className="text-[10px] font-mono text-slate-300 tabular-nums shrink-0 pl-1"
+        className="text-[10px] font-mono text-slate-300 tabular-nums shrink-0 whitespace-nowrap pl-0.5"
       >
         {formatDurationReadout(currentSec, true)} /{' '}
         {formatDurationReadout(durationSec, true)}

@@ -210,6 +210,8 @@ export interface ScriptBlock {
   startTimeSec?: number; // Computed timeline global start position
   endTimeSec?: number; // Computed timeline global end position
   ttsStatus?: TtsBlockStatus; // Cached synthesis status
+  lastTtsError?: string; // Transient error message from the last failed synthesis attempt
+  ttsProgressLabel?: string; // Transient chunk progress label during long synthesis (e.g. "2/4")
   renderedWithProvider?: TtsEngineProvider; // 'gemini_tts' | 'browser_tts'
   cacheKey?: string; // SHA-256 content key of last rendered audio
   sfxEngine?: SfxEngineType; // Synthesis engine: 'auto' | 'stable_audio' | 'procedural' | 'custom_upload'
@@ -635,6 +637,7 @@ export interface Project {
 export interface AppSettings {
   uiLanguage: SupportedLanguage;
   theme: 'dark' | 'light' | 'system';
+  uiProfile?: import('../core/layout/uiProfiles').UiProfileMode;
   activeProjectId: string | null;
   audioBufferSize: 128 | 256 | 512;
   globalApiKey?: string; // Stored in localStorage or encrypted IndexedDB

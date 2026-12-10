@@ -9,9 +9,19 @@ import { ProjectPropertiesModal } from './components/modals/ProjectPropertiesMod
 import { ExportMasterModal } from './components/modals/ExportMasterModal';
 import { AuxBusRackModal } from './components/modals/AuxBusRackModal';
 import { BackgroundServicesModal } from './components/modals/BackgroundServicesModal';
-import { FolderKanban, FolderPlus, Plus, RotateCcw } from 'lucide-react';
+import {
+  FileText,
+  FolderKanban,
+  FolderPlus,
+  Plus,
+  RotateCcw,
+  Sparkles,
+  Users,
+  X,
+} from 'lucide-react';
 import { useStoriaStore } from './store/useStoriaStore';
 import { useTranslation } from './i18n/useTranslation';
+import { useUiProfile } from './hooks/useUiProfile';
 
 const MIN_LEFT_WIDTH = 220;
 const MAX_LEFT_WIDTH = 500;
@@ -24,7 +34,8 @@ const DEFAULT_RIGHT_WIDTH = 360;
 const MIN_CENTER_WORKBENCH_WIDTH = 360;
 
 export const App: React.FC = () => {
-  const { t } = useTranslation();
+  const { t, uiLanguage } = useTranslation();
+  const uiProfile = useUiProfile();
   const undo = useStoriaStore((s) => s.undo);
   const redo = useStoriaStore((s) => s.redo);
   const selectedBlockId = useStoriaStore((s) => s.selectedBlockId);
@@ -66,6 +77,17 @@ export const App: React.FC = () => {
 
   const [isDraggingLeft, setIsDraggingLeft] = React.useState(false);
   const [isDraggingRight, setIsDraggingRight] = React.useState(false);
+  const [isCastDrawerOpen, setIsCastDrawerOpen] = React.useState(false);
+  const [isAgentDrawerOpen, setIsAgentDrawerOpen] = React.useState(false);
+  const [mobileActiveTab, setMobileActiveTab] = React.useState<'cast' | 'script' | 'agent'>('script');
+
+  // Close tablet drawers when switching away from drawer mode
+  React.useEffect(() => {
+    if (uiProfile.layoutMode !== 'drawers') {
+      setIsCastDrawerOpen(false);
+      setIsAgentDrawerOpen(false);
+    }
+  }, [uiProfile.layoutMode]);
 
   const leftWidthRef = React.useRef(leftWidth);
   const rightWidthRef = React.useRef(rightWidth);
@@ -248,53 +270,185 @@ export const App: React.FC = () => {
   }, [undo, redo, selectedBlockId, assignSpeakerByHotkey, moveBlockRelative]);
 
   const isLibraryEmpty = projects.length === 0;
+  const isHr = uiLanguage === 'hr';
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden relative">
-      <TopBar />
+    <div
+      data-testid="storia-app-root"
+      data-ui-profile={uiProfile.id}
+      data-ui-density={uiProfile.density}
+      className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden relative"
+    >
+      <TopBar
+        isCastDrawerOpen={isCastDrawerOpen}
+        isAgentDrawerOpen={isAgentDrawerOpen}
+        onToggleCastDrawer={() => {
+          setIsCastDrawerOpen((prev) => !prev);
+          setIsAgentDrawerOpen(false);
+        }}
+        onToggleAgentDrawer={() => {
+          setIsAgentDrawerOpen((prev) => !prev);
+          setIsCastDrawerOpen(false);
+        }}
+      />
+
+      {/* Main Workspace Area — Adaptive across Three-Pane, Tablet Drawers, and Mobile Single-Pane */}
       <div
         className={`flex-1 flex min-h-0 overflow-hidden relative ${
           isDraggingLeft || isDraggingRight ? 'select-none cursor-col-resize' : ''
         } ${isLibraryEmpty ? 'pointer-events-none opacity-20 filter blur-[1px] select-none' : ''}`}
       >
-        <CastSidebar width={leftWidth} />
+        {uiProfile.layoutMode === 'three_pane' && (
+          <>
+            <CastSidebar width={leftWidth} />
 
-        {/* Left Scalable Panel Splitter */}
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-valuenow={leftWidth}
-          data-testid="left-panel-splitter"
-          onPointerDown={handleLeftPointerDown}
-          onMouseDown={handleLeftPointerDown}
-          title={t('leftSplitterTooltip')}
-          className={`w-1.5 shrink-0 bg-slate-950 hover:bg-indigo-500/50 active:bg-indigo-500 transition-colors cursor-col-resize select-none z-20 flex items-center justify-center border-r border-slate-800/80 ${
-            isDraggingLeft ? 'bg-indigo-500' : ''
-          }`}
-        >
-          <div className="w-0.5 h-6 rounded-full bg-slate-700 pointer-events-none" />
-        </div>
+            {/* Left Scalable Panel Splitter */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-valuenow={leftWidth}
+              data-testid="left-panel-splitter"
+              onPointerDown={handleLeftPointerDown}
+              onMouseDown={handleLeftPointerDown}
+              title={t('leftSplitterTooltip')}
+              className={`w-1.5 shrink-0 bg-slate-950 hover:bg-indigo-500/50 active:bg-indigo-500 transition-colors cursor-col-resize select-none z-20 flex items-center justify-center border-r border-slate-800/80 ${
+                isDraggingLeft ? 'bg-indigo-500' : ''
+              }`}
+            >
+              <div className="w-0.5 h-6 rounded-full bg-slate-700 pointer-events-none" />
+            </div>
 
-        <ScriptWorkbench />
+            <ScriptWorkbench />
 
-        {/* Right Scalable Panel Splitter */}
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-valuenow={rightWidth}
-          data-testid="right-panel-splitter"
-          onPointerDown={handleRightPointerDown}
-          onMouseDown={handleRightPointerDown}
-          title={t('rightSplitterTooltip')}
-          className={`w-1.5 shrink-0 bg-slate-950 hover:bg-indigo-500/50 active:bg-indigo-500 transition-colors cursor-col-resize select-none z-20 flex items-center justify-center border-l border-slate-800/80 ${
-            isDraggingRight ? 'bg-indigo-500' : ''
-          }`}
-        >
-          <div className="w-0.5 h-6 rounded-full bg-slate-700 pointer-events-none" />
-        </div>
+            {/* Right Scalable Panel Splitter */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-valuenow={rightWidth}
+              data-testid="right-panel-splitter"
+              onPointerDown={handleRightPointerDown}
+              onMouseDown={handleRightPointerDown}
+              title={t('rightSplitterTooltip')}
+              className={`w-1.5 shrink-0 bg-slate-950 hover:bg-indigo-500/50 active:bg-indigo-500 transition-colors cursor-col-resize select-none z-20 flex items-center justify-center border-l border-slate-800/80 ${
+                isDraggingRight ? 'bg-indigo-500' : ''
+              }`}
+            >
+              <div className="w-0.5 h-6 rounded-full bg-slate-700 pointer-events-none" />
+            </div>
 
-        <AgentDock width={rightWidth} />
+            <AgentDock width={rightWidth} />
+          </>
+        )}
+
+        {uiProfile.layoutMode === 'drawers' && (
+          <>
+            <ScriptWorkbench />
+
+            {isCastDrawerOpen && (
+              <div
+                data-testid="tablet-cast-drawer"
+                className="absolute inset-0 z-30 flex bg-black/50 backdrop-blur-[1px]"
+              >
+                <div className="relative h-full flex shadow-2xl">
+                  <CastSidebar width={uiProfile.defaultLeftWidth} />
+                  <button
+                    type="button"
+                    aria-label="Close cast drawer"
+                    onClick={() => setIsCastDrawerOpen(false)}
+                    className="absolute top-2 right-2 z-10 p-1 rounded bg-slate-900/90 border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div
+                  className="flex-1"
+                  onClick={() => setIsCastDrawerOpen(false)}
+                />
+              </div>
+            )}
+
+            {isAgentDrawerOpen && (
+              <div
+                data-testid="tablet-agent-drawer"
+                className="absolute inset-0 z-30 flex justify-end bg-black/50 backdrop-blur-[1px]"
+              >
+                <div
+                  className="flex-1"
+                  onClick={() => setIsAgentDrawerOpen(false)}
+                />
+                <div className="relative h-full flex shadow-2xl">
+                  <AgentDock width={uiProfile.defaultRightWidth} />
+                  <button
+                    type="button"
+                    aria-label="Close AI agent drawer"
+                    onClick={() => setIsAgentDrawerOpen(false)}
+                    className="absolute top-2 right-2 z-10 p-1 rounded bg-slate-900/90 border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        {uiProfile.layoutMode === 'single_pane' && (
+          <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
+            {mobileActiveTab === 'cast' && <CastSidebar width="100%" />}
+            {mobileActiveTab === 'script' && <ScriptWorkbench />}
+            {mobileActiveTab === 'agent' && <AgentDock width="100%" />}
+          </div>
+        )}
       </div>
+
+      {/* Mobile Single-Pane Bottom Navigation Bar */}
+      {uiProfile.layoutMode === 'single_pane' && (
+        <nav
+          data-testid="mobile-bottom-nav"
+          aria-label="Mobile workspace navigation"
+          className="h-12 shrink-0 border-t border-slate-800 bg-slate-950 px-2 flex items-center justify-around gap-1 z-20"
+        >
+          <button
+            type="button"
+            data-testid="mobile-nav-cast"
+            onClick={() => setMobileActiveTab('cast')}
+            className={`flex-1 flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-medium transition-colors cursor-pointer ${
+              mobileActiveTab === 'cast'
+                ? 'bg-indigo-600/20 text-indigo-300'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Users className="w-4 h-4 mb-0.5" />
+            <span>{isHr ? 'Postava' : 'Cast'}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="mobile-nav-script"
+            onClick={() => setMobileActiveTab('script')}
+            className={`flex-1 flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-medium transition-colors cursor-pointer ${
+              mobileActiveTab === 'script'
+                ? 'bg-indigo-600/20 text-indigo-300'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <FileText className="w-4 h-4 mb-0.5" />
+            <span>{isHr ? 'Scenarij' : 'Script'}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="mobile-nav-agent"
+            onClick={() => setMobileActiveTab('agent')}
+            className={`flex-1 flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-medium transition-colors cursor-pointer ${
+              mobileActiveTab === 'agent'
+                ? 'bg-indigo-600/20 text-indigo-300'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Sparkles className="w-4 h-4 mb-0.5" />
+            <span>{isHr ? 'AI Agent' : 'AI Agent'}</span>
+          </button>
+        </nav>
+      )}
 
       {/* Empty Library Studio Hero Overlay */}
       {isLibraryEmpty && !isEpisodePropertiesModalOpen && (

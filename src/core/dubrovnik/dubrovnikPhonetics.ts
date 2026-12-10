@@ -1,7 +1,15 @@
 import {
-  STANDARD_TO_DUBROVNIK_MAP,
   DUBROVNIK_PHRASE_MAPPINGS,
+  lookupDubrovnikReplacement,
 } from './dubrovnikDictionary';
+export {
+  DUBROVNIK_PHONEMIC_LEXICON,
+  DUBROVNIK_IPA_MAP,
+  DUBROVNIK_EXACT_IPA_MAP,
+  lookupDubrovnikPhoneme,
+  extractDubrovnikPhonemes,
+  generateDubrovnikPlsXml,
+} from './dubrovnikPhonemicLexicon';
 
 export type DubrovnikRegister = 'classical' | 'traditional' | 'contemporary';
 
@@ -320,10 +328,9 @@ export function transformToDubrovnikDialect(
     transformed = transformed.replace(pattern, replacement);
   }
 
-  // 2. Apply single-word dictionary replacements with case preservation
+  // 2. Apply single-word dictionary replacements with case sensitivity & register awareness
   transformed = transformed.replace(/(?<=^|[^\p{L}])(\p{L}+)(?=[^\p{L}]|$)/gu, (word) => {
-    const lower = word.toLowerCase();
-    const mapped = STANDARD_TO_DUBROVNIK_MAP.get(lower);
+    const mapped = lookupDubrovnikReplacement(word, register);
     if (!mapped) return word;
 
     // Preserve ALL CAPS
@@ -380,17 +387,22 @@ export function prepareDubrovnikTtsText(rawText: string): string {
 
   return (
     rawText
-      // Expand contracted long ō into natural spoken o for TTS engines
-      .replace(/ō/g, 'o')
-      .replace(/ô/g, 'o')
-      .replace(/ộ/g, 'o')
-      .replace(/ā/g, 'a')
-      .replace(/ē/g, 'e')
-      .replace(/ī/g, 'i')
-      .replace(/ū/g, 'u')
+      .normalize('NFC')
+      // Normalize dialectological / Slavicist pitch-accent & vowel-length diacritics
+      // into clean spoken vowels for TTS engines while preserving Croatian č/ć/ž/š/đ
+      .replace(/[ōôộòóȍőö]/g, 'o')
+      .replace(/[ŌÔỘÒÓȌŐÖ]/g, 'O')
+      .replace(/[āâậạàáȁă]/g, 'a')
+      .replace(/[ĀÂẬẠÀÁȀĂ]/g, 'A')
+      .replace(/[ēêèéȅěë]/g, 'e')
+      .replace(/[ĒÊÈÉȄĚË]/g, 'E')
+      .replace(/[īîìíȉǐ]/g, 'i')
+      .replace(/[ĪÎÌÍȈǏ]/g, 'I')
+      .replace(/[ūûùúȕǔ]/g, 'u')
+      .replace(/[ŪÛÙÚȔǓ]/g, 'U')
       // Ensure theatrical pauses after Dubrovnik exclamations and vocatives
       .replace(/\b(gosparu|gospar|Mare|Ane|Kate|Vlaho|Maro|bona|dušo|čeljadi),\s*/gi, '$1, ... ')
-      .replace(/\b(muči|adio|fála|čertamente|bogme),\s*/gi, '$1, ... ')
+      .replace(/\b(muči|adio|fála|fala|čertamente|bogme),\s*/gi, '$1, ... ')
       // Normalize double spaces
       .replace(/\s+/g, ' ')
       .trim()

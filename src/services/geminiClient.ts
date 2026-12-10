@@ -6,6 +6,7 @@ export type GeminiErrorCode =
   | 'ABORTED'
   | 'TIMEOUT'
   | 'RATE_LIMITED'
+  | 'QUOTA_EXHAUSTED'
   | 'AUTH_ERROR'
   | 'BAD_REQUEST'
   | 'SERVER_ERROR'
@@ -29,6 +30,8 @@ export interface GeminiCallOptions {
   timeoutMs?: number;
   maxRetries?: number;
   retryBaseDelayMs?: number;
+  retryOnTimeout?: boolean;
+  maxRetryDelayMs?: number;
   fetchImpl?: typeof fetch;
   abortSignal?: AbortSignal;
 }
@@ -39,10 +42,14 @@ export interface GeminiCallResult {
   rawText: string;
   rawResponse?: Record<string, unknown>;
   finishReason?: string;
+  promptBlockReason?: string;
   sources: GroundingSource[];
   usage?: GeminiTokenUsage;
   errorCode?: GeminiErrorCode;
   errorMessage?: string;
+  retryAfterMs?: number;
+  isQuotaExhaustedZero?: boolean;
+  latencyMs?: number;
   attempts: number;
 }
 
@@ -123,7 +130,41 @@ export function extractJsonFromGeminiText<T = unknown>(rawText: string): T | nul
   }
 }
 
-function classifyHttpStatus(status: number): GeminiErrorCode {
+function detectZeroQuotaExhaustion(status: number, message: string): boolean {
+  if (status !== 429 && status !== 403) return false;
+  const lower = message.toLowerCase();
+  return (
+    /limit:\s*0\b/.test(lower) ||
+    lower.includes('freetier') ||
+    lower.includes('free_tier') ||
+    lower.includes('free tier') ||
+    lower.includes('billing account') ||
+    lower.includes('not available on the free tier')
+  );
+}
+
+function parseRetryAfterMs(headerValue: string | null | undefined, maxCapMs: number): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return undefined;
+
+  const asSeconds = parseFloat(trimmed);
+  if (!Number.isNaN(asSeconds) && asSeconds > 0) {
+    return Math.min(maxCapMs, Math.round(asSeconds * 1000));
+  }
+
+  const asDateMs = Date.parse(trimmed);
+  if (!Number.isNaN(asDateMs)) {
+    const delta = asDateMs - Date.now();
+    if (delta > 0) {
+      return Math.min(maxCapMs, Math.round(delta));
+    }
+  }
+  return undefined;
+}
+
+function classifyHttpStatus(status: number, isQuotaZero: boolean): GeminiErrorCode {
+  if (isQuotaZero) return 'QUOTA_EXHAUSTED';
   if (status === 429) return 'RATE_LIMITED';
   if (status === 401 || status === 403) return 'AUTH_ERROR';
   if (status >= 400 && status < 500) return 'BAD_REQUEST';
@@ -211,6 +252,8 @@ export async function callGeminiGenerateContent(
     timeoutMs = 45000,
     maxRetries = 2,
     retryBaseDelayMs = 400,
+    retryOnTimeout = true,
+    maxRetryDelayMs = 65000,
     fetchImpl = typeof fetch !== 'undefined' ? fetch : undefined,
     abortSignal,
   } = options;
@@ -265,6 +308,7 @@ export async function callGeminiGenerateContent(
 
   const endpoint = buildGeminiModelUrl(modelId);
   const totalMaxAttempts = Math.max(1, maxRetries + 1);
+  const callStartedAt = Date.now();
   let lastResult: GeminiCallResult = {
     ok: false,
     status: 0,
@@ -307,7 +351,12 @@ export async function callGeminiGenerateContent(
           // ignore non-json error body
         }
 
-        const errorCode = classifyHttpStatus(response.status);
+        const isQuotaZero = detectZeroQuotaExhaustion(response.status, apiErrMsg);
+        const errorCode = classifyHttpStatus(response.status, isQuotaZero);
+        const retryAfterMs = parseRetryAfterMs(
+          response.headers?.get?.('retry-after'),
+          maxRetryDelayMs
+        );
         lastResult = {
           ok: false,
           status: response.status,
@@ -315,15 +364,25 @@ export async function callGeminiGenerateContent(
           sources: [],
           errorCode,
           errorMessage: apiErrMsg,
+          retryAfterMs,
+          isQuotaExhaustedZero: isQuotaZero,
+          latencyMs: Date.now() - callStartedAt,
           attempts: attempt,
         };
 
-        if (RETRYABLE_STATUSES.has(response.status) && attempt < totalMaxAttempts) {
-          const retryAfterRaw = response.headers?.get?.('retry-after');
-          const retryAfterSec = retryAfterRaw ? parseFloat(retryAfterRaw) : NaN;
-          const delayMs = !Number.isNaN(retryAfterSec) && retryAfterSec > 0
-            ? Math.min(8000, Math.round(retryAfterSec * 1000))
-            : Math.min(8000, retryBaseDelayMs * Math.pow(2, attempt - 1) + Math.round(Math.random() * 150));
+        if (
+          !isQuotaZero &&
+          RETRYABLE_STATUSES.has(response.status) &&
+          attempt < totalMaxAttempts
+        ) {
+          const delayMs =
+            retryAfterMs !== undefined
+              ? retryAfterMs
+              : Math.min(
+                  maxRetryDelayMs,
+                  retryBaseDelayMs * Math.pow(2, attempt - 1) +
+                    Math.round(Math.random() * 250)
+                );
           timed.cleanup();
           await sleepWithAbort(delayMs, abortSignal);
           continue;
@@ -333,6 +392,9 @@ export async function callGeminiGenerateContent(
       }
 
       const rawResponse = (await response.json()) as Record<string, unknown>;
+      const promptBlockReason = (
+        rawResponse as { promptFeedback?: { blockReason?: string } }
+      ).promptFeedback?.blockReason;
       const candidates = (rawResponse as {
         candidates?: Array<{
           finishReason?: string;
@@ -365,17 +427,24 @@ export async function callGeminiGenerateContent(
 
       const sources = extractGroundingSourcesFromResponse(rawResponse);
 
-      if (finishReason === 'SAFETY' || finishReason === 'RECITATION') {
+      if (
+        finishReason === 'SAFETY' ||
+        finishReason === 'RECITATION' ||
+        promptBlockReason === 'SAFETY' ||
+        promptBlockReason === 'PROHIBITED_CONTENT'
+      ) {
         return {
           ok: false,
           status: response.status,
           rawText,
           rawResponse,
           finishReason,
+          promptBlockReason,
           sources,
           usage,
           errorCode: 'SAFETY_BLOCKED',
-          errorMessage: `Gemini blocked output (finishReason: ${finishReason}).`,
+          errorMessage: `Gemini blocked output (finishReason: ${finishReason ?? promptBlockReason}).`,
+          latencyMs: Date.now() - callStartedAt,
           attempts: attempt,
         };
       }
@@ -386,8 +455,10 @@ export async function callGeminiGenerateContent(
         rawText,
         rawResponse,
         finishReason,
+        promptBlockReason,
         sources,
         usage,
+        latencyMs: Date.now() - callStartedAt,
         attempts: attempt,
       };
     } catch (err) {
@@ -396,20 +467,20 @@ export async function callGeminiGenerateContent(
         abortErr.name = 'AbortError';
         throw abortErr;
       }
-      if (timed.didTimeout()) {
+      const didTimeout = timed.didTimeout();
+      if (didTimeout) {
         lastResult = {
           ok: false,
           status: 0,
           rawText: '',
           sources: [],
           errorCode: 'TIMEOUT',
-          errorMessage: `Gemini request timed out after ${timeoutMs}ms.`,
+          errorMessage: `Gemini request timed out after ${Math.round(timeoutMs / 1000)}s.`,
+          latencyMs: Date.now() - callStartedAt,
           attempts: attempt,
         };
       } else {
-        if ((err as Error)?.name === 'AbortError') {
-          throw err;
-        }
+        // Unexpected browser-level AbortError or network reset (not triggered by caller abortSignal)
         lastResult = {
           ok: false,
           status: 0,
@@ -417,12 +488,18 @@ export async function callGeminiGenerateContent(
           sources: [],
           errorCode: 'NETWORK_ERROR',
           errorMessage: (err as Error)?.message || 'Network error calling Gemini API.',
+          latencyMs: Date.now() - callStartedAt,
           attempts: attempt,
         };
       }
 
-      if (attempt < totalMaxAttempts) {
-        const delayMs = Math.min(8000, retryBaseDelayMs * Math.pow(2, attempt - 1));
+      const shouldRetry =
+        attempt < totalMaxAttempts && (!didTimeout || retryOnTimeout);
+      if (shouldRetry) {
+        const delayMs = Math.min(
+          maxRetryDelayMs,
+          retryBaseDelayMs * Math.pow(2, attempt - 1)
+        );
         timed.cleanup();
         await sleepWithAbort(delayMs, abortSignal);
         continue;

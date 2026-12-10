@@ -35,7 +35,7 @@ import {
 import { getApiKey } from '../../core/storage/keyVault';
 
 export interface CastSidebarProps {
-  width?: number;
+  width?: number | string;
 }
 
 export const CastSidebar: React.FC<CastSidebarProps> = ({ width = 280 }) => {

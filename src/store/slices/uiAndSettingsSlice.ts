@@ -26,6 +26,7 @@ export type UiAndSettingsSlice = Pick<
   | 'toggleAutoAdvance'
   | 'setAutoAdvance'
   | 'setUiLanguage'
+  | 'setUiProfile'
   | 'openSpeakerModal'
   | 'setApiKeyModalOpen'
   | 'setEpisodePropertiesModalOpen'
@@ -69,6 +70,15 @@ export function createUiAndSettingsSlice({
       const nextSettings: AppSettings = {
         ...get().appSettings,
         uiLanguage: lang,
+      };
+      persistSettings(nextSettings);
+      set({ appSettings: nextSettings });
+    },
+
+    setUiProfile: (profile) => {
+      const nextSettings: AppSettings = {
+        ...get().appSettings,
+        uiProfile: profile,
       };
       persistSettings(nextSettings);
       set({ appSettings: nextSettings });
@@ -123,6 +133,7 @@ export function createUiAndSettingsSlice({
     },
 
     setGeminiTtsModel: (modelId: GeminiTtsModelId) => {
+      const prevModel = get().project.aiSettings.ttsModel;
       const nextProject: Project = {
         ...get().project,
         aiSettings: {
@@ -133,6 +144,9 @@ export function createUiAndSettingsSlice({
       };
       persistProject(nextProject);
       set({ project: nextProject });
+      if (prevModel !== modelId) {
+        void get().syncCacheStatuses();
+      }
     },
 
     setEnableSearchGrounding: (enabled: boolean) => {
@@ -165,12 +179,15 @@ export function createUiAndSettingsSlice({
 
       setTtsProvider(nextProvider);
 
+      const prevTtsModel = get().project.aiSettings.ttsModel;
+      const nextTtsModel = ttsModel ?? prevTtsModel;
+
       const nextProject: Project = {
         ...get().project,
         aiSettings: {
           ...get().project.aiSettings,
           textModel: textModel ?? get().project.aiSettings.textModel,
-          ttsModel: ttsModel ?? get().project.aiSettings.ttsModel,
+          ttsModel: nextTtsModel,
           ttsProvider: nextProvider,
         },
         updatedAt: Date.now(),
@@ -184,6 +201,10 @@ export function createUiAndSettingsSlice({
         useProceduralFallback: nextProvider === 'browser_tts',
         ttsErrorMessage: null,
       });
+
+      if (prevTtsModel !== nextTtsModel) {
+        void get().syncCacheStatuses();
+      }
     },
 
     clearTtsError: () => {

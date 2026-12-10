@@ -3,6 +3,9 @@ import {
   AlertCircle,
   Cpu,
   KeyRound,
+  Monitor,
+  PanelLeft,
+  PanelRight,
   Plus,
   Redo2,
   RotateCcw,
@@ -26,9 +29,25 @@ import {
 } from '../../types/storia';
 import { useStoriaStore } from '../../store/useStoriaStore';
 import { useTranslation } from '../../i18n/useTranslation';
+import { useUiProfile } from '../../hooks/useUiProfile';
+import { UiProfileMode } from '../../core/layout/uiProfiles';
 
-export const TopBar: React.FC = () => {
+export interface TopBarProps {
+  onToggleCastDrawer?: () => void;
+  onToggleAgentDrawer?: () => void;
+  isCastDrawerOpen?: boolean;
+  isAgentDrawerOpen?: boolean;
+}
+
+export const TopBar: React.FC<TopBarProps> = ({
+  onToggleCastDrawer,
+  onToggleAgentDrawer,
+  isCastDrawerOpen = false,
+  isAgentDrawerOpen = false,
+}) => {
   const { t, uiLanguage, toggleLanguage } = useTranslation();
+  const uiProfile = useUiProfile();
+  const setUiProfile = useStoriaStore((s) => s.setUiProfile);
   const project = useStoriaStore((s) => s.project);
   const projects = useStoriaStore((s) => s.projects);
   const switchProject = useStoriaStore((s) => s.switchProject);
@@ -75,26 +94,49 @@ export const TopBar: React.FC = () => {
       ? t('apiKeySynth')
       : t('apiKeyMissing');
 
+  const isHr = uiLanguage === 'hr';
+  const resolvedProfileShortLabel = isHr ? uiProfile.labelHr : uiProfile.labelEn;
+
   return (
     <div className="w-full shrink-0 select-none">
-      <header className="w-full h-14 border-b border-slate-800/80 bg-slate-950/95 px-3 sm:px-4 flex items-center justify-between gap-2.5 shadow-md shadow-black/25 overflow-x-auto overflow-y-hidden select-none min-w-0">
-        {/* Brand & Active Episode Selector */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 shrink-0">
-            <div className="relative flex items-center justify-center shrink-0 hover:scale-105 transition-transform cursor-pointer drop-shadow-[0_8px_16px_rgba(0,0,0,0.6)]">
-              <StoriaAppBrandIcon size={53} />
-              <div className="absolute -bottom-1.5 w-8 h-1.5 bg-black/60 rounded-full blur-[2px] pointer-events-none" />
+      <header
+        data-testid="studio-topbar"
+        className={`w-full ${
+          uiProfile.compactTopBar ? 'h-11' : 'h-12'
+        } border-b border-slate-800/80 bg-slate-950/95 px-2 sm:px-3 flex items-center justify-between gap-1.5 sm:gap-2 shadow-md shadow-black/25 overflow-hidden select-none min-w-0`}
+      >
+        {/* Left: Drawer Toggle (Tablet), Brand, Flexible Episode Selector & Language Switcher */}
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+          {uiProfile.layoutMode === 'drawers' && onToggleCastDrawer && (
+            <button
+              type="button"
+              data-testid="topbar-toggle-cast-drawer"
+              onClick={onToggleCastDrawer}
+              title={t('castAndSpeakers')}
+              className={`p-1.5 rounded-md border text-xs transition-colors cursor-pointer shrink-0 ${
+                isCastDrawerOpen
+                  ? 'bg-indigo-600/30 border-indigo-500 text-indigo-200'
+                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <PanelLeft className="w-4 h-4" />
+            </button>
+          )}
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="relative flex items-center justify-center shrink-0 hover:scale-105 transition-transform cursor-pointer">
+              <StoriaAppBrandIcon size={uiProfile.compactTopBar ? 30 : 36} />
             </div>
-            <span className="font-bold tracking-tight text-slate-100 text-lg hidden sm:inline">
+            <span className="font-bold tracking-tight text-slate-100 text-base hidden xl:inline">
               {t('appTitle')}
             </span>
           </div>
 
-          <div className="h-5 w-px bg-slate-800 shrink-0" />
+          <div className="h-4 w-px bg-slate-800 shrink-0 hidden sm:block" />
 
-          {/* Multi-Episode Switcher & Episode Properties Controls */}
-          <div className="flex items-center gap-1.5 bg-slate-900/90 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-slate-200 font-medium shrink-0 max-w-full shadow-xs">
-            <span className="px-1.5 py-0.5 rounded bg-indigo-950/80 border border-indigo-700/50 text-[10px] font-mono text-indigo-300 uppercase shrink-0 font-bold">
+          {/* Multi-Episode Switcher & Episode Properties Controls (Flexible width) */}
+          <div className="flex items-center gap-1 bg-slate-900/90 border border-slate-800 rounded-lg px-1.5 sm:px-2 py-0.5 text-xs text-slate-200 font-medium min-w-0 flex-1 max-w-[260px] shadow-xs">
+            <span className="px-1 py-0.5 rounded bg-indigo-950/80 border border-indigo-700/50 text-[10px] font-mono text-indigo-300 uppercase shrink-0 font-bold">
               {project.defaultLanguage}
             </span>
             <select
@@ -103,7 +145,7 @@ export const TopBar: React.FC = () => {
               title={project.title || 'No Episode'}
               value={project.id}
               onChange={(e) => switchProject(e.target.value)}
-              className="w-44 bg-transparent text-xs text-slate-100 font-medium focus:outline-none truncate cursor-pointer py-0.5"
+              className="min-w-0 flex-1 w-full bg-transparent text-xs text-slate-100 font-medium focus:outline-none truncate cursor-pointer py-0.5"
             >
               {projects.length === 0 ? (
                 <option value="" className="bg-slate-900 text-slate-400">
@@ -159,46 +201,45 @@ export const TopBar: React.FC = () => {
             </button>
           </div>
 
-          {/* Bilingual EN / HR Switcher with Flags */}
+          {/* Compact Bilingual EN / HR Switcher */}
           <button
             type="button"
             onClick={toggleLanguage}
             title="Switch English / Croatian (EN/HR)"
             data-testid="language-toggle-btn"
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-indigo-200 transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-xs hover:border-indigo-500/50 active:scale-95"
+            className="flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-indigo-200 transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-xs hover:border-indigo-500/50 active:scale-95"
           >
             {uiLanguage === 'en' ? (
-              <div className="flex items-center gap-1.5">
-                <FlagUk className="w-4.5 h-3 rounded-[2px] shadow-xs" />
-                <span className="font-bold text-slate-100 text-xs">EN</span>
-                <span className="text-slate-600 text-[10px]">/</span>
-                <FlagCroatia className="w-4 h-2.5 rounded-[2px] opacity-40 hover:opacity-100 transition-opacity" />
-                <span className="text-slate-500 text-[10px]">hr</span>
+              <div className="flex items-center gap-1">
+                <FlagUk className="w-4 h-2.5 rounded-[2px] shadow-xs shrink-0" />
+                <span className="font-bold text-slate-100 text-[11px]">EN</span>
+                <span className="hidden 2xl:inline text-slate-600 text-[10px]">/</span>
+                <FlagCroatia className="hidden 2xl:block w-3.5 h-2.5 rounded-[2px] opacity-40" />
+                <span className="hidden 2xl:inline text-slate-500 text-[10px]">hr</span>
               </div>
             ) : (
-              <div className="flex items-center gap-1.5">
-                <FlagCroatia className="w-4.5 h-3 rounded-[2px] shadow-xs" />
-                <span className="font-bold text-slate-100 text-xs">HR</span>
-                <span className="text-slate-600 text-[10px]">/</span>
-                <FlagUk className="w-4 h-2.5 rounded-[2px] opacity-40 hover:opacity-100 transition-opacity" />
-                <span className="text-slate-500 text-[10px]">en</span>
+              <div className="flex items-center gap-1">
+                <FlagCroatia className="w-4 h-2.5 rounded-[2px] shadow-xs shrink-0" />
+                <span className="font-bold text-slate-100 text-[11px]">HR</span>
+                <span className="hidden 2xl:inline text-slate-600 text-[10px]">/</span>
+                <FlagUk className="hidden 2xl:block w-3.5 h-2.5 rounded-[2px] opacity-40" />
+                <span className="hidden 2xl:inline text-slate-500 text-[10px]">en</span>
               </div>
             )}
           </button>
         </div>
 
         {/* Center Command History Stack Controls */}
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        <div className="hidden sm:flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={undo}
             disabled={undoCount === 0}
             title={`${t('undo')} (Ctrl+Z)`}
-            className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-xs font-medium bg-slate-900 border border-slate-800 text-slate-200 hover:bg-slate-800 disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="flex items-center gap-1 px-1.5 py-1 rounded-md text-xs font-medium bg-slate-900 border border-slate-800 text-slate-200 hover:bg-slate-800 disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Undo2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            <span className="hidden xl:inline">{t('undo')}</span>
-            <span className="text-[10px] text-slate-500 font-mono hidden 2xl:inline">(Ctrl+Z)</span>
+            <span className="hidden 2xl:inline">{t('undo')}</span>
             {undoCount > 0 && (
               <span className="px-1 rounded bg-slate-800 text-[10px] text-slate-400 font-mono">
                 {undoCount}
@@ -211,11 +252,10 @@ export const TopBar: React.FC = () => {
             onClick={redo}
             disabled={redoCount === 0}
             title={`${t('redo')} (Ctrl+Y)`}
-            className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-xs font-medium bg-slate-900 border border-slate-800 text-slate-200 hover:bg-slate-800 disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="flex items-center gap-1 px-1.5 py-1 rounded-md text-xs font-medium bg-slate-900 border border-slate-800 text-slate-200 hover:bg-slate-800 disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Redo2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            <span className="hidden xl:inline">{t('redo')}</span>
-            <span className="text-[10px] text-slate-500 font-mono hidden 2xl:inline">(Ctrl+Y)</span>
+            <span className="hidden 2xl:inline">{t('redo')}</span>
             {redoCount > 0 && (
               <span className="px-1 rounded bg-slate-800 text-[10px] text-slate-400 font-mono">
                 {redoCount}
@@ -233,10 +273,44 @@ export const TopBar: React.FC = () => {
           </button>
         </div>
 
-        {/* Right Studio Actions: Gemini Model Picker, TTS Engine Switcher, BYOK Status, Batch TTS, Master Export */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {/* Quick Gemini Model Picker */}
-          <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-md px-2 py-1 shrink-0">
+        {/* Right Studio Actions: UI Profile, Model Picker, TTS Switcher, API Key, GPU Daemon, Export */}
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          {/* Responsive UI Platform Profile Selector */}
+          <div
+            className="hidden md:flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-md px-1.5 py-1 shrink-0"
+            title={isHr ? 'Profil sučelja i gustoće prikaza' : 'UI Platform Profile & Density'}
+          >
+            <Monitor className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            <select
+              aria-label={isHr ? 'Profil sučelja' : 'UI Profile'}
+              data-testid="topbar-ui-profile-select"
+              value={uiProfile.mode}
+              onChange={(e) => setUiProfile(e.target.value as UiProfileMode)}
+              className="bg-transparent text-[11px] font-medium text-slate-200 focus:outline-none cursor-pointer max-w-[96px] xl:max-w-[116px] truncate"
+            >
+              <option value="auto" className="bg-slate-900 text-slate-100">
+                Auto ({resolvedProfileShortLabel})
+              </option>
+              <option value="ultrawide" className="bg-slate-900 text-slate-100">
+                {isHr ? 'Široki Studio' : 'Ultra-Wide'}
+              </option>
+              <option value="desktop" className="bg-slate-900 text-slate-100">
+                Desktop
+              </option>
+              <option value="laptop_compact" className="bg-slate-900 text-slate-100">
+                {isHr ? 'Kompaktni' : 'Compact'}
+              </option>
+              <option value="tablet" className="bg-slate-900 text-slate-100">
+                Tablet
+              </option>
+              <option value="mobile" className="bg-slate-900 text-slate-100">
+                {isHr ? 'Mobilni' : 'Mobile'}
+              </option>
+            </select>
+          </div>
+
+          {/* Quick Gemini Model Picker (visible on xl+ to prevent laptop crowding, always mounted for tests) */}
+          <div className="hidden xl:flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-md px-1.5 py-1 shrink-0">
             <Cpu className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
             <select
               aria-label={t('geminiModelPickerLabel')}
@@ -245,7 +319,7 @@ export const TopBar: React.FC = () => {
               onChange={(e) =>
                 setGeminiTextModel(e.target.value as GeminiTextModelId)
               }
-              className="bg-transparent text-[11px] font-mono text-indigo-200 focus:outline-none cursor-pointer max-w-40 sm:max-w-48 truncate"
+              className="bg-transparent text-[11px] font-mono text-indigo-200 focus:outline-none cursor-pointer max-w-[112px] 2xl:max-w-[155px] truncate"
             >
               {GEMINI_TEXT_MODELS.map((m) => (
                 <option
@@ -260,37 +334,42 @@ export const TopBar: React.FC = () => {
           </div>
 
           {/* Quick TTS Engine Switcher: Gemini 2.5 TTS vs Local Browser TTS */}
-          <div className="flex items-center rounded-md bg-slate-900 border border-slate-800 p-0.5 text-[11px] font-medium shrink-0">
+          <div className="hidden lg:flex items-center rounded-md bg-slate-900 border border-slate-800 p-0.5 text-[11px] font-medium shrink-0">
             <button
               type="button"
               onClick={() => setActiveTtsProvider('gemini_tts')}
-              className={`px-2 py-0.5 rounded flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              title={t('engineGeminiTts')}
+              className={`px-1.5 py-0.5 rounded flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 ttsProvider === 'gemini_tts'
                   ? 'bg-indigo-600 text-white font-semibold'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <Sparkles className="w-3 h-3 shrink-0" />
-              <span>{t('engineGeminiTts')}</span>
+              <span className="hidden 2xl:inline">{t('engineGeminiTts')}</span>
+              <span className="2xl:hidden">Gemini</span>
             </button>
             <button
               type="button"
               onClick={() => setActiveTtsProvider('browser_tts')}
-              className={`px-2 py-0.5 rounded flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              title={t('engineBrowserTts')}
+              className={`px-1.5 py-0.5 rounded flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 ttsProvider === 'browser_tts'
                   ? 'bg-emerald-600 text-white font-semibold'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <Volume2 className="w-3 h-3 shrink-0" />
-              <span>{t('engineBrowserTts')}</span>
+              <span className="hidden 2xl:inline">{t('engineBrowserTts')}</span>
+              <span className="2xl:hidden">Local</span>
             </button>
           </div>
 
           <button
             type="button"
             onClick={() => setApiKeyModalOpen(true)}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            title={apiKeyBadgeText}
+            className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               hasConfiguredApiKey
                 ? 'bg-emerald-950/50 hover:bg-emerald-900/60 border-emerald-800/60 text-emerald-300'
                 : ttsProvider === 'browser_tts'
@@ -303,7 +382,10 @@ export const TopBar: React.FC = () => {
             ) : (
               <KeyRound className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             )}
-            <span>{apiKeyBadgeText}</span>
+            <span className="hidden xl:inline">{apiKeyBadgeText}</span>
+            <span className="hidden sm:inline xl:hidden">
+              {hasConfiguredApiKey ? 'API' : 'Key'}
+            </span>
           </button>
 
           {/* Background AI Services & Hardware Telemetry Pill */}
@@ -311,7 +393,7 @@ export const TopBar: React.FC = () => {
             type="button"
             data-testid="topbar-bg-services-btn"
             onClick={() => setBackgroundServicesModalOpen(true)}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               isStableAudioDaemonOnline
                 ? stableAudioStatus?.is_hibernating
                   ? 'bg-amber-950/50 hover:bg-amber-900/60 border-amber-800/60 text-amber-300'
@@ -329,12 +411,15 @@ export const TopBar: React.FC = () => {
                   : 'text-slate-500'
               }`}
             />
-            <span>
+            <span className="hidden xl:inline">
               {isStableAudioDaemonOnline
                 ? stableAudioStatus?.is_hibernating
                   ? 'GPU: Hibernated'
                   : `GPU: ${stableAudioStatus?.vram_allocated_mb ?? 0} MB`
                 : 'Daemon: Offline'}
+            </span>
+            <span className="hidden md:inline xl:hidden">
+              {isStableAudioDaemonOnline ? 'GPU' : 'Off'}
             </span>
           </button>
 
@@ -343,11 +428,11 @@ export const TopBar: React.FC = () => {
               type="button"
               data-testid="topbar-stop-synthesis-btn"
               onClick={() => abortBatchSynthesis()}
-              className="flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold bg-rose-600/95 hover:bg-rose-500 text-white shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0 animate-pulse"
+              className="flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold bg-rose-600/95 hover:bg-rose-500 text-white shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0 animate-pulse"
               title={t('stopGeneration')}
             >
               <Square className="w-3.5 h-3.5 fill-current shrink-0" />
-              <span>{t('stopGeneration')}</span>
+              <span className="hidden sm:inline">{t('stopGeneration')}</span>
             </button>
           )}
 
@@ -355,11 +440,28 @@ export const TopBar: React.FC = () => {
             type="button"
             data-testid="topbar-export-master-btn"
             onClick={() => setExportMasterModalOpen(true)}
-            className="flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            title={t('exportMaster')}
+            className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-md text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            <MasterBroadcastDiskIcon size={16} />
-            <span>{t('exportMaster')}</span>
+            <MasterBroadcastDiskIcon size={15} />
+            <span className="hidden sm:inline">{t('exportMaster')}</span>
           </button>
+
+          {uiProfile.layoutMode === 'drawers' && onToggleAgentDrawer && (
+            <button
+              type="button"
+              data-testid="topbar-toggle-agent-drawer"
+              onClick={onToggleAgentDrawer}
+              title="AI Agent"
+              className={`p-1.5 rounded-md border text-xs transition-colors cursor-pointer shrink-0 ${
+                isAgentDrawerOpen
+                  ? 'bg-indigo-600/30 border-indigo-500 text-indigo-200'
+                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <PanelRight className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </header>
 

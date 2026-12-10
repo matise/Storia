@@ -5,6 +5,7 @@ import {
   DEFAULT_TTS_SAMPLE_RATE,
   encodePcm16ToWavBlob,
   extractWaveformPeaksFromPcm,
+  GeminiTtsError,
   synthesizeGeminiAudioWithPeaks,
   synthesizeProceduralSpeechPcm,
 } from '../../services/geminiTtsService';
@@ -55,27 +56,131 @@ export type TtsSynthesisSlice = Pick<
   | 'purgeAudioCache'
 >;
 
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export function createTtsSynthesisSlice({
   set,
   get,
 }: StoreSliceContext): TtsSynthesisSlice {
+  const runBatchSynthesis = async (
+    blocksToRender: ScriptBlock[],
+    forceRegenerate: boolean
+  ) => {
+    if (get().isBatchSynthesizing) return;
+    const ctrl = new AbortController();
+    audioRuntimeControllers.batchSynthesisAbortController = ctrl;
+    set({ isBatchSynthesizing: true, ttsErrorMessage: null });
+
+    const { ttsProvider, project } = get();
+    const isGeminiCloud = ttsProvider === 'gemini_tts' && hasValidApiKey();
+    const isProTts = project.aiSettings.ttsModel.includes('-pro-');
+    const pacingDelayMs = isProTts ? 1200 : 350;
+    const concurrency = isGeminiCloud
+      ? 1
+      : Math.min(2, Math.max(1, blocksToRender.length));
+
+    let cursor = 0;
+    let failedCount = 0;
+    let lastError = '';
+    let abortedByFatal = false;
+
+    try {
+      await Promise.all(
+        Array.from({ length: concurrency }, async () => {
+          while (
+            cursor < blocksToRender.length &&
+            !ctrl.signal.aborted &&
+            !abortedByFatal
+          ) {
+            const blk = blocksToRender[cursor++];
+            if (!blk) break;
+
+            const startedAt = Date.now();
+            const outcome = await get().synthesizeBlock(blk.id, {
+              forceRegenerate,
+              preserveError: true,
+              batchSignal: ctrl.signal,
+            });
+            const elapsedMs = Date.now() - startedAt;
+
+            if (outcome && !outcome.ok) {
+              failedCount++;
+              if (outcome.errorMessage) {
+                lastError = outcome.errorMessage;
+              }
+              if (outcome.fatal) {
+                abortedByFatal = true;
+                ctrl.abort();
+                break;
+              }
+            }
+
+            // Gentle pacing between real Gemini cloud calls to prevent 429 bursts
+            if (
+              isGeminiCloud &&
+              elapsedMs >= 200 &&
+              cursor < blocksToRender.length &&
+              !ctrl.signal.aborted &&
+              !abortedByFatal
+            ) {
+              await sleepAbortable(pacingDelayMs, ctrl.signal);
+            }
+          }
+        })
+      );
+
+      if (failedCount > 0 && lastError) {
+        const lang = get().project.defaultLanguage;
+        const summary =
+          failedCount > 1
+            ? lang === 'hr'
+              ? `${failedCount} od ${blocksToRender.length} blokova nije uspjelo. Zadnja greška: ${lastError}`
+              : `${failedCount} of ${blocksToRender.length} blocks failed. Last error: ${lastError}`
+            : lastError;
+        set({ ttsErrorMessage: summary });
+      }
+    } finally {
+      set({ isBatchSynthesizing: false });
+      audioRuntimeControllers.batchSynthesisAbortController = null;
+    }
+  };
+
   return {
     synthesizeBlock: async (
       blockId: string,
-      options?: { forceRegenerate?: boolean }
+      options?: {
+        forceRegenerate?: boolean;
+        preserveError?: boolean;
+        batchSignal?: AbortSignal;
+      }
     ) => {
       const { project, ttsProvider } = get();
       const blockIdx = project.blocks.findIndex((b) => b.id === blockId);
-      if (blockIdx < 0) return;
+      if (blockIdx < 0) return { ok: true };
 
       const block = project.blocks[blockIdx];
       const speaker = project.speakers.find((s) => s.id === block.speakerId);
       const language = project.defaultLanguage;
+      const ttsModel = project.aiSettings.ttsModel;
       const forceRegen = options?.forceRegenerate === true;
-
-      if (forceRegen) {
-        await deleteBlockAudioFromCache(block.id, block.cacheKey);
-      }
+      const previousCacheKey = block.cacheKey;
 
       const effectiveProvider: TtsEngineProvider =
         ttsProvider === 'gemini_tts' && hasValidApiKey()
@@ -88,14 +193,15 @@ export function createTtsSynthesisSlice({
         !hasValidApiKey()
       ) {
         if (!get().useProceduralFallback) {
+          const msg =
+            language === 'hr'
+              ? 'Unesite Gemini API ključ za Gemini 2.5 TTS ili odaberite Lokalni Preglednik TTS.'
+              : 'Enter a Gemini API key for Gemini 2.5 TTS or switch to Local Browser TTS.';
           set({
-            ttsErrorMessage:
-              language === 'hr'
-                ? 'Unesite Gemini API ključ za Gemini 2.5 TTS ili odaberite Lokalni Preglednik TTS.'
-                : 'Enter a Gemini API key for Gemini 2.5 TTS or switch to Local Browser TTS.',
+            ttsErrorMessage: msg,
             isApiKeyModalOpen: true,
           });
-          return;
+          return { ok: false, fatal: true, errorMessage: msg };
         }
       }
 
@@ -105,7 +211,12 @@ export function createTtsSynthesisSlice({
         block.ttsStatus !== 'stale' &&
         (!block.renderedWithProvider || block.renderedWithProvider === effectiveProvider)
       ) {
-        const cacheCheck = await evaluateBlockCacheStatus(block, speaker, language);
+        const cacheCheck = await evaluateBlockCacheStatus(
+          block,
+          speaker,
+          language,
+          ttsModel
+        );
         if (cacheCheck.status === 'ok' && cacheCheck.cachedEntry) {
           const entry = cacheCheck.cachedEntry;
           const nextBlocks = get().project.blocks.map((b) =>
@@ -113,6 +224,8 @@ export function createTtsSynthesisSlice({
               ? {
                   ...b,
                   ttsStatus: 'ok' as const,
+                  lastTtsError: undefined,
+                  ttsProgressLabel: undefined,
                   renderedWithProvider: effectiveProvider,
                   cacheKey: entry.cacheKey,
                   generatedAudioUrl: entry.audioUrl,
@@ -129,11 +242,11 @@ export function createTtsSynthesisSlice({
           if (block.type !== 'sound_effect' && effectiveProvider === 'browser_tts') {
             speakWithBrowserTts({ text: block.text, speaker, language });
           }
-          return;
+          return { ok: true };
         }
       }
 
-      // 2. Mark block as 'rendering'
+      // 2. Mark block as 'rendering' (preserve existing batch error banner if requested)
       const prevController =
         audioRuntimeControllers.activeBlockSynthesisAbortControllers.get(blockId);
       if (prevController) {
@@ -141,17 +254,32 @@ export function createTtsSynthesisSlice({
         audioRuntimeControllers.activeBlockSynthesisAbortControllers.delete(blockId);
       }
       const blockAbortController = new AbortController();
+      const onBatchAbort = () => blockAbortController.abort();
+      if (options?.batchSignal) {
+        if (options.batchSignal.aborted) {
+          blockAbortController.abort();
+        } else {
+          options.batchSignal.addEventListener('abort', onBatchAbort, { once: true });
+        }
+      }
       audioRuntimeControllers.activeBlockSynthesisAbortControllers.set(
         blockId,
         blockAbortController
       );
 
       set({
-        ttsErrorMessage: null,
+        ...(options?.preserveError ? {} : { ttsErrorMessage: null }),
         project: {
           ...get().project,
           blocks: get().project.blocks.map((b) =>
-            b.id === blockId ? { ...b, ttsStatus: 'rendering' as const } : b
+            b.id === blockId
+              ? {
+                  ...b,
+                  ttsStatus: 'rendering' as const,
+                  lastTtsError: undefined,
+                  ttsProgressLabel: undefined,
+                }
+              : b
           ),
         },
       });
@@ -266,13 +394,37 @@ export function createTtsSynthesisSlice({
             precedingBlocks,
             allSpeakers: get().project.speakers,
             provider: effectiveProvider,
-            ttsModel: get().project.aiSettings.ttsModel,
+            ttsModel,
             speakImmediatelyOnBrowserTts: effectiveProvider === 'browser_tts',
             abortSignal: blockAbortController.signal,
+            onProgress: (prog) => {
+              const label =
+                prog.phase === 'retrying_minimal'
+                  ? language === 'hr'
+                    ? 'ponavljam…'
+                    : 'retrying…'
+                  : prog.totalChunks > 1
+                    ? `${prog.chunkIndex}/${prog.totalChunks}`
+                    : undefined;
+              if (!label) return;
+              set({
+                project: {
+                  ...get().project,
+                  blocks: get().project.blocks.map((b) =>
+                    b.id === blockId && b.ttsStatus === 'rendering'
+                      ? { ...b, ttsProgressLabel: label }
+                      : b
+                  ),
+                },
+              });
+            },
           });
         }
 
-        const cacheKey = await computeBlockCacheKey(block, speaker, language);
+        const cacheKey = await computeBlockCacheKey(block, speaker, language, ttsModel);
+        if (forceRegen && previousCacheKey && previousCacheKey !== cacheKey) {
+          await deleteBlockAudioFromCache(block.id, previousCacheKey);
+        }
         const savedEntry = await saveBlockAudioToCache({
           blockId: block.id,
           cacheKey,
@@ -288,6 +440,8 @@ export function createTtsSynthesisSlice({
             ? {
                 ...b,
                 ttsStatus: 'ok' as const,
+                lastTtsError: undefined,
+                ttsProgressLabel: undefined,
                 renderedWithProvider: result.providerUsed,
                 cacheKey: savedEntry.cacheKey,
                 generatedAudioUrl: savedEntry.audioUrl,
@@ -315,6 +469,8 @@ export function createTtsSynthesisSlice({
             cacheKey: savedEntry.cacheKey,
             renderedWithProvider: result.providerUsed,
             ttsStatus: 'ok' as const,
+            lastTtsError: undefined,
+            ttsProgressLabel: undefined,
             estimatedDurationSec: savedEntry.durationSec,
             audioTokenEstimate: savedEntry.tokensUsed,
           };
@@ -327,10 +483,11 @@ export function createTtsSynthesisSlice({
         };
         persistProject(finalProject);
         set({ project: finalProject });
+        return { ok: true };
       } catch (err) {
         if (
           blockAbortController.signal.aborted ||
-          (err as Error)?.name === 'AbortError'
+          options?.batchSignal?.aborted
         ) {
           set({
             project: {
@@ -340,24 +497,41 @@ export function createTtsSynthesisSlice({
                   ? {
                       ...b,
                       ttsStatus: b.generatedAudioUrl ? ('ok' as const) : ('stale' as const),
+                      ttsProgressLabel: undefined,
                     }
                   : b
               ),
             },
           });
-          return;
+          return { ok: false };
         }
         const msg = err instanceof Error ? err.message : 'TTS Synthesis failed';
+        const isFatal =
+          err instanceof GeminiTtsError &&
+          (err.isQuotaExhaustedZero ||
+            err.errorCode === 'AUTH_ERROR' ||
+            err.errorCode === 'MISSING_KEY' ||
+            err.errorCode === 'QUOTA_EXHAUSTED');
+
         set({
           ttsErrorMessage: msg,
           project: {
             ...get().project,
             blocks: get().project.blocks.map((b) =>
-              b.id === blockId ? { ...b, ttsStatus: 'stale' as const } : b
+              b.id === blockId
+                ? {
+                    ...b,
+                    ttsStatus: 'stale' as const,
+                    lastTtsError: msg,
+                    ttsProgressLabel: undefined,
+                  }
+                : b
             ),
           },
         });
+        return { ok: false, fatal: isFatal, errorMessage: msg };
       } finally {
+        options?.batchSignal?.removeEventListener('abort', onBatchAbort);
         if (
           audioRuntimeControllers.activeBlockSynthesisAbortControllers.get(
             blockId
@@ -713,7 +887,8 @@ export function createTtsSynthesisSlice({
       const cacheKey = await computeBlockCacheKey(
         block,
         speaker,
-        project.defaultLanguage
+        project.defaultLanguage,
+        project.aiSettings.ttsModel
       );
       const tokensUsed = Math.ceil(envelope.durationSec * 25);
 
@@ -752,53 +927,15 @@ export function createTtsSynthesisSlice({
     },
 
     synthesizeAllBlocks: async () => {
-      if (get().isBatchSynthesizing) return;
-      const ctrl = new AbortController();
-      audioRuntimeControllers.batchSynthesisAbortController = ctrl;
-      set({ isBatchSynthesizing: true });
-      try {
-        const blocksToRender = get().project.blocks.filter(
-          (b) => b.ttsStatus !== 'ok' || !b.generatedAudioUrl
-        );
-        let cursor = 0;
-        const concurrency = Math.min(2, Math.max(1, blocksToRender.length));
-        await Promise.all(
-          Array.from({ length: concurrency }, async () => {
-            while (cursor < blocksToRender.length && !ctrl.signal.aborted) {
-              const blk = blocksToRender[cursor++];
-              if (!blk) break;
-              await get().synthesizeBlock(blk.id, { forceRegenerate: true });
-            }
-          })
-        );
-      } finally {
-        set({ isBatchSynthesizing: false });
-        audioRuntimeControllers.batchSynthesisAbortController = null;
-      }
+      const blocksToRender = get().project.blocks.filter(
+        (b) => b.ttsStatus !== 'ok' || !b.generatedAudioUrl
+      );
+      await runBatchSynthesis(blocksToRender, true);
     },
 
     regenerateAllBlocksAudio: async () => {
-      if (get().isBatchSynthesizing) return;
-      const ctrl = new AbortController();
-      audioRuntimeControllers.batchSynthesisAbortController = ctrl;
-      set({ isBatchSynthesizing: true });
-      try {
-        const allBlocks = [...get().project.blocks];
-        let cursor = 0;
-        const concurrency = Math.min(2, Math.max(1, allBlocks.length));
-        await Promise.all(
-          Array.from({ length: concurrency }, async () => {
-            while (cursor < allBlocks.length && !ctrl.signal.aborted) {
-              const blk = allBlocks[cursor++];
-              if (!blk) break;
-              await get().synthesizeBlock(blk.id, { forceRegenerate: true });
-            }
-          })
-        );
-      } finally {
-        set({ isBatchSynthesizing: false });
-        audioRuntimeControllers.batchSynthesisAbortController = null;
-      }
+      const allBlocks = [...get().project.blocks];
+      await runBatchSynthesis(allBlocks, true);
     },
 
     rebuildAllWaveforms: async () => {
@@ -809,23 +946,10 @@ export function createTtsSynthesisSlice({
     },
 
     regenerateSpeakerAudio: async (speakerId: string) => {
-      if (get().isBatchSynthesizing) return;
-      audioRuntimeControllers.batchSynthesisAbortController = new AbortController();
-      set({ isBatchSynthesizing: true });
-      try {
-        const speakerBlocks = get().project.blocks.filter(
-          (b) => b.speakerId === speakerId
-        );
-        for (const blk of speakerBlocks) {
-          if (audioRuntimeControllers.batchSynthesisAbortController?.signal.aborted) {
-            break;
-          }
-          await get().synthesizeBlock(blk.id, { forceRegenerate: true });
-        }
-      } finally {
-        set({ isBatchSynthesizing: false });
-        audioRuntimeControllers.batchSynthesisAbortController = null;
-      }
+      const speakerBlocks = get().project.blocks.filter(
+        (b) => b.speakerId === speakerId
+      );
+      await runBatchSynthesis(speakerBlocks, true);
     },
 
     abortBatchSynthesis: () => {
@@ -898,11 +1022,13 @@ export function createTtsSynthesisSlice({
 
       const updatedBlocks = await Promise.all(
         currentProject.blocks.map(async (b) => {
+          if (b.ttsStatus === 'rendering') return b;
           const spk = b.speakerId ? speakerMap.get(b.speakerId) : undefined;
           const res = await evaluateBlockCacheStatus(
             b,
             spk,
-            currentProject.defaultLanguage
+            currentProject.defaultLanguage,
+            currentProject.aiSettings.ttsModel
           );
           if (res.status === 'ok' && res.cachedEntry) {
             if (b.ttsStatus !== 'ok' || !b.waveformPeaks) {
@@ -932,6 +1058,7 @@ export function createTtsSynthesisSlice({
         if (latestProject.id !== currentProject.id) return;
         const updatedById = new Map(updatedBlocks.map((b) => [b.id, b]));
         const mergedBlocks = latestProject.blocks.map((latestBlock) => {
+          if (latestBlock.ttsStatus === 'rendering') return latestBlock;
           const synced = updatedById.get(latestBlock.id);
           if (!synced || synced.text !== latestBlock.text) return latestBlock;
           return {

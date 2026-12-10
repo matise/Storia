@@ -1,5 +1,6 @@
 import { get, set, del, clear } from 'idb-keyval';
 import {
+  GeminiTtsModelId,
   ScriptBlock,
   ScriptTimepoint,
   Speaker,
@@ -125,7 +126,8 @@ export async function computeBlockCacheKey(
     | 'sfxSeed'
   >,
   speaker?: Speaker,
-  language: SupportedLanguage = 'hr'
+  language: SupportedLanguage = 'hr',
+  ttsModel: GeminiTtsModelId = 'gemini-2.5-flash-preview-tts'
 ): Promise<string> {
   const canonicalPayload = JSON.stringify({
     type: block.type,
@@ -133,6 +135,7 @@ export async function computeBlockCacheKey(
     text: block.text.trim(),
     directorNotes: (block.directorNotes ?? '').trim(),
     pauseAfterMs: block.pauseAfterMs ?? 0,
+    ttsModel: block.type === 'sound_effect' ? undefined : ttsModel,
     sfxCategory: block.type === 'sound_effect' ? (block.sfxCategory ?? 'auto') : undefined,
     sfxDurationSec: block.type === 'sound_effect' ? (block.sfxDurationSec ?? null) : undefined,
     sfxIntensity: block.type === 'sound_effect' ? (block.sfxIntensity ?? null) : undefined,
@@ -362,13 +365,14 @@ export async function extractWaveformPeaksFromWavBlob(
 export async function evaluateBlockCacheStatus(
   block: ScriptBlock,
   speaker?: Speaker,
-  language: SupportedLanguage = 'hr'
+  language: SupportedLanguage = 'hr',
+  ttsModel: GeminiTtsModelId = 'gemini-2.5-flash-preview-tts'
 ): Promise<{
   status: TtsBlockStatus;
   computedKey: string;
   cachedEntry: HydratedCachedAudioEntry | null;
 }> {
-  const computedKey = await computeBlockCacheKey(block, speaker, language);
+  const computedKey = await computeBlockCacheKey(block, speaker, language, ttsModel);
   const exactMatch = await getBlockAudioFromCache(computedKey);
 
   if (exactMatch) {

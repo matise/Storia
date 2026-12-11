@@ -16,9 +16,14 @@ import {
 } from '../../types/storia';
 import {
   buildDubrovnikAgentInstructions,
-  buildGeminiEndpoint,
-  stripMarkdownJsonFence,
 } from './dubrovnikAgentInstructions';
+import {
+  callGeminiGenerateContent,
+  extractJsonFromGeminiText,
+} from '../geminiClient';
+import { buildWorkingLanguageResonance, buildNarrativeExpressionDirectives } from './languageCraftEngine';
+import { extractScriptFromDocument } from './documentIntelligenceAgent';
+import { AgentPipelineProgress } from '../../types/agent';
 
 export const SPEAKER_COLORS = [
   '#6366f1',
@@ -748,7 +753,7 @@ export function buildFallbackEpisodeBlueprint(params: {
       type: 'narration',
       speakerId: spk1Id,
       text: isDubrovnik
-        ? `Ponoć je pasala nad Gradom. Pod kamenim voltima ostala je samo svjetlost jedne ланterne i tajna koja je čekala stoljećima.`
+        ? `Ponoć je pasala nad Gradom. Pod kamenim voltima ostala je samo svjetlost jedne lanterne i tajna koja je čekala stoljećima.`
         : isHr
           ? `Sat je otkucao ponoć. U tišini starog arhiva ostao je samo trag na stolu: ${cleanTopic || 'neotvoreni spis iz prošle noći'}.`
           : `Midnight struck across the wet rooftops. Inside the archive, a single dossier lay open: ${cleanTopic || 'the unsealed record from last night'}.`,
@@ -822,7 +827,9 @@ export async function generateEpisodeBlueprintWithAi(params: {
   episodeNumber?: number;
   apiKey?: string | null;
   textModel?: GeminiTextModelId;
+  fetchImpl?: typeof fetch;
   abortSignal?: AbortSignal;
+  onProgress?: (progress: AgentPipelineProgress) => void;
 }): Promise<EpisodeAiBlueprint> {
   const {
     prompt,
@@ -833,7 +840,9 @@ export async function generateEpisodeBlueprintWithAi(params: {
     episodeNumber = 1,
     apiKey,
     textModel,
+    fetchImpl = typeof fetch !== 'undefined' ? fetch : undefined,
     abortSignal,
+    onProgress,
   } = params;
 
   const fallback = buildFallbackEpisodeBlueprint({
@@ -845,21 +854,143 @@ export async function generateEpisodeBlueprintWithAi(params: {
     episodeNumber,
   });
 
-  if (!apiKey || apiKey.trim().length < 10) {
+  // Two-pass Document Intelligence fast-path when an attached document is a script/transcript/play
+  const primaryTextAttachment = attachments?.find(
+    (a) => a.textContent && a.textContent.trim().length >= 120
+  );
+  if (primaryTextAttachment) {
+    const docRes = await extractScriptFromDocument({
+      attachment: primaryTextAttachment,
+      existingSpeakers: [],
+      languageHint: language,
+      dialectHint: dialect,
+      dubrovnikRegister,
+      instruction: prompt,
+      apiKey,
+      modelId: textModel ?? 'gemini-3-flash-preview',
+      fetchImpl,
+      abortSignal,
+      onProgress,
+    });
+    const map = docRes.analysis.structureMap;
+    const candidate = docRes.analysis.extractedCandidate;
+    const isScriptLike =
+      map.documentKind === 'podcast_transcript' ||
+      map.documentKind === 'screenplay_fountain' ||
+      map.documentKind === 'stage_play' ||
+      map.documentKind === 'audio_drama_script' ||
+      (map.documentKind === 'mixed_document' && (candidate?.blocks.length ?? 0) >= 3);
+
+    if (isScriptLike && candidate && candidate.blocks.length >= 2) {
+      const now = Date.now();
+      const builtSpeakers: Speaker[] =
+        (docRes.analysis.extractedCast?.length ?? 0) > 0
+          ? docRes.analysis.extractedCast!.slice(0, 12).map((m, idx) => {
+              const spkId = `spk_${now}_${idx}`;
+              const voice = normalizeGeminiVoiceName(m.baseVoice, m.gender);
+              return {
+                id: spkId,
+                name: m.name,
+                color: SPEAKER_COLORS[idx % SPEAKER_COLORS.length],
+                gender: m.gender,
+                age: m.age || '35',
+                personaPrompt: m.personaPrompt,
+                actingNotes: m.actingNotes,
+                voice: {
+                  baseVoice: voice,
+                  stylePrompt: m.stylePrompt || 'Expressive studio delivery',
+                  speakingRate: m.speakingRate ?? 1.0,
+                  pitchAdjustment: m.pitchAdjustment ?? 0,
+                  enableDirectorNotes: true,
+                  ssmlEnabled: true,
+                  acoustics: {
+                    biquadEq: {
+                      enabled: true,
+                      lowShelfGainDb: 1.5,
+                      midPeakGainDb: 2.0,
+                      highShelfGainDb: 1.5,
+                    },
+                    compression: {
+                      enabled: true,
+                      thresholdDb: -20,
+                      ratio: 2.8,
+                      attackMs: 14,
+                      releaseMs: 95,
+                    },
+                    effectStack: createDefaultSpeakerDspStack(spkId, 1.5, 2.0, 1.5),
+                  },
+                },
+                createdAt: now + idx,
+              };
+            })
+          : fallback.speakers;
+
+      const builtBlocks: ScriptBlock[] = candidate.blocks.map((b, idx) => {
+        // Resolve speakerId against the newly constructed speakers
+        let resolvedSpeakerId: string | undefined = undefined;
+        if (b.type === 'dialogue' || b.type === 'narration') {
+          const direct = builtSpeakers.find((s) => s.id === b.speakerId);
+          if (direct) {
+            resolvedSpeakerId = direct.id;
+          } else {
+            // Try matching via directorNotes speaker label prefix or round-robin
+            const cuePrefix = b.directorNotes?.split('—')[0]?.trim().toLowerCase();
+            const byCue = cuePrefix
+              ? builtSpeakers.find(
+                  (s) =>
+                    s.name.toLowerCase() === cuePrefix ||
+                    s.name.toLowerCase().includes(cuePrefix) ||
+                    cuePrefix.includes(s.name.toLowerCase())
+                )
+              : undefined;
+            resolvedSpeakerId =
+              byCue?.id ?? builtSpeakers[idx % builtSpeakers.length]?.id;
+          }
+        }
+        return {
+          id: `blk_${now}_${idx + 1}`,
+          type: b.type,
+          speakerId: resolvedSpeakerId,
+          text: b.text,
+          directorNotes: b.directorNotes,
+          pauseAfterMs: b.pauseAfterMs ?? 420,
+          ttsStatus: 'unrendered',
+          order: idx,
+        };
+      });
+
+      return {
+        title: map.inferredTitle || fallback.title,
+        description: map.inferredSynopsis || fallback.description,
+        defaultLanguage: map.detectedLanguage,
+        dialect: map.detectedDialect,
+        dubrovnikRegister: map.detectedRegister ?? dubrovnikRegister,
+        genre: map.inferredGenre || fallback.genre,
+        author: 'Storia AI Studio',
+        targetWpm: fallback.targetWpm,
+        targetLufs: fallback.targetLufs,
+        speakers: builtSpeakers,
+        blocks: builtBlocks,
+        rationale: candidate.rationale,
+      };
+    }
+  }
+
+  if (!apiKey || apiKey.trim().length < 10 || !fetchImpl) {
     return fallback;
   }
 
   try {
-    const systemInstruction = buildEpisodeArchitectSystemPrompt(
-      language,
-      dialect,
-      dubrovnikRegister,
-      episodeNumber
-    );
-    const endpoint = buildGeminiEndpoint(
-      textModel ?? 'gemini-2.5-flash',
-      apiKey.trim()
-    );
+    const systemInstruction = [
+      buildEpisodeArchitectSystemPrompt(
+        language,
+        dialect,
+        dubrovnikRegister,
+        episodeNumber
+      ),
+      buildWorkingLanguageResonance({ language, dialect, dubrovnikRegister }),
+      buildNarrativeExpressionDirectives(language),
+    ].join('\n\n');
 
     const parts: Array<
       | { text: string }
@@ -889,48 +1020,40 @@ export async function generateEpisodeBlueprintWithAi(params: {
       }
     }
 
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: abortSignal,
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemInstruction }],
+    const apiRes = await callGeminiGenerateContent({
+      modelId: textModel ?? 'gemini-2.5-flash',
+      apiKey: apiKey.trim(),
+      systemInstruction: {
+        parts: [{ text: systemInstruction }],
+      },
+      contents: [
+        {
+          role: 'user',
+          parts,
         },
-        contents: [
-          {
-            role: 'user',
-            parts,
-          },
-        ],
-        generationConfig: {
-          temperature: 0.65,
-          responseMimeType: 'application/json',
-        },
-      }),
+      ],
+      generationConfig: {
+        temperature: 0.65,
+        responseMimeType: 'application/json',
+      },
+      fetchImpl,
+      abortSignal,
     });
 
-    if (!response.ok) {
+    if (!apiRes.ok || !apiRes.rawText) {
       return fallback;
     }
 
-    const data = await response.json();
-    const rawText: string | undefined =
-      data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!rawText) {
+    const parsed = extractJsonFromGeminiText<Record<string, unknown>>(apiRes.rawText);
+    if (!parsed) {
       return fallback;
     }
-
-    const parsed = JSON.parse(stripMarkdownJsonFence(rawText)) as Record<
-      string,
-      unknown
-    >;
     const now = Date.now();
 
     const rawSpeakers = Array.isArray(parsed.speakers) ? parsed.speakers : [];
     const builtSpeakers: Speaker[] =
       rawSpeakers.length > 0
-        ? rawSpeakers.slice(0, 5).map((rawSpk, idx) => {
+        ? rawSpeakers.slice(0, 16).map((rawSpk, idx) => {
             const s = (rawSpk ?? {}) as Record<string, unknown>;
             const spkId = `spk_${now}_${idx}`;
             const rawGender = String(s.gender || 'neutral');
@@ -1019,7 +1142,7 @@ export async function generateEpisodeBlueprintWithAi(params: {
     const rawBlocks = Array.isArray(parsed.blocks) ? parsed.blocks : [];
     const builtBlocks: ScriptBlock[] =
       rawBlocks.length > 0
-        ? rawBlocks.slice(0, 10).map((rawBlk, idx) => {
+        ? rawBlocks.slice(0, 120).map((rawBlk, idx) => {
             const b = (rawBlk ?? {}) as Record<string, unknown>;
             const rawType = String(b.type || 'dialogue');
             const validType: BlockType =

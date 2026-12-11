@@ -17,6 +17,7 @@ import {
 import {
   AgentConversation,
   ChatContextBlock,
+  NarrativeTree,
 } from '../../types/agent';
 import { Project, ScriptBlock, ScriptTextSelection } from '../../types/storia';
 import {
@@ -24,6 +25,7 @@ import {
   createCustomNoteContextBlock,
   createFullEpisodeContextBlock,
   createResearchNoteContextBlock,
+  createSceneContextBlock,
   createSpeakerContextBlock,
 } from '../../services/agent/agentContextBuilder';
 import { useTranslation } from '../../i18n/useTranslation';
@@ -36,6 +38,8 @@ export interface ContextTrayProps {
   selectedTextRange: ScriptTextSelection | null;
   totalContextTokens: number;
   detectedTone: string;
+  narrativeTree?: NarrativeTree;
+  recommendedChunks?: number;
   onToggleAutoSync: (enabled: boolean) => void;
   onAddContextBlock: (block: ChatContextBlock) => void;
   onUpdateContextBlock: (blockId: string, patch: Partial<ChatContextBlock>) => void;
@@ -53,6 +57,8 @@ export const ContextTray: React.FC<ContextTrayProps> = ({
   selectedTextRange,
   totalContextTokens,
   detectedTone,
+  narrativeTree,
+  recommendedChunks = 1,
   onToggleAutoSync,
   onAddContextBlock,
   onUpdateContextBlock,
@@ -183,6 +189,19 @@ export const ContextTray: React.FC<ContextTrayProps> = ({
           <span className="px-1 py-0 rounded bg-slate-950 border border-slate-800 text-[9px] text-slate-400 shrink-0">
             ~{totalContextTokens} tok
           </span>
+          {recommendedChunks > 1 && (
+            <span
+              data-testid="context-split-fuse-badge"
+              title={
+                isHr
+                  ? `Veliki kontekst automatski se dijeli i spaja kroz ${recommendedChunks} povezana koraka (Split-and-Fuse)`
+                  : `Large context auto-splits and fuses across ${recommendedChunks} scene-aligned chunks`
+              }
+              className="px-1 py-0 rounded bg-violet-950/80 border border-violet-600/50 text-[9px] text-violet-200 shrink-0"
+            >
+              Split:{recommendedChunks}x
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -508,6 +527,44 @@ export const ContextTray: React.FC<ContextTrayProps> = ({
                   ? `Dodaj ${pickedBlockIds.length} blok(ova)`
                   : `Add ${pickedBlockIds.length} Block(s)`}
               </button>
+            </div>
+          )}
+
+          {/* Story Tree Scenes Quick Pin */}
+          {narrativeTree && narrativeTree.scenes.length > 0 && (
+            <div
+              data-testid="context-story-tree-scenes"
+              className="space-y-1 pt-1 border-t border-slate-800/80"
+            >
+              <div className="text-[9px] uppercase tracking-wider text-slate-500 flex items-center justify-between">
+                <span>
+                  {isHr ? 'Stablo priče (dodaj scenu)' : 'Story Tree (Pin Scene)'}
+                </span>
+                <span className="font-mono text-indigo-400">
+                  {narrativeTree.scenes.length} {isHr ? 'scena' : 'scene(s)'}
+                </span>
+              </div>
+              <div className="max-h-24 overflow-y-auto space-y-0.5">
+                {narrativeTree.scenes.map((sc) => (
+                  <button
+                    key={sc.id}
+                    type="button"
+                    data-testid={`add-ctx-scene-${sc.index}`}
+                    onClick={() => {
+                      onAddContextBlock(
+                        createSceneContextBlock(sc, project.blocks, { pinned: true })
+                      );
+                      setShowAddMenu(false);
+                    }}
+                    className="w-full flex items-center justify-between gap-1.5 px-1.5 py-0.5 rounded bg-slate-900 hover:bg-indigo-950/70 border border-slate-800 text-[10px] text-slate-200 cursor-pointer text-left"
+                  >
+                    <span className="truncate">{sc.title}</span>
+                    <span className="font-mono text-[9px] text-slate-400 shrink-0">
+                      #{sc.startOrder + 1}–#{sc.endOrder + 1}
+                    </span>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 

@@ -17,6 +17,7 @@ import {
   SKILL_REGISTRY,
 } from '../../services/agent/skills/skillRegistry';
 import { resolvePromptReferences } from '../../services/agent/agentContextBuilder';
+import { buildNarrativeTree } from '../../services/agent/narrativeTreeEngine';
 
 export interface ChatComposerProps {
   project: Project;
@@ -74,13 +75,18 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     [inputValue, project]
   );
 
-  // "@" mention autocomplete for speakers & blocks
+  // "@" mention autocomplete for episode, Story Tree scenes, speakers & blocks
   const mentionMatches = React.useMemo(() => {
     const match = inputValue.match(/@([^\s@]*)$/);
     if (!match) return [];
     const q = match[1].toLowerCase();
+    const tree = buildNarrativeTree(project);
     const items: Array<{ label: string; insert: string }> = [
       { label: isHr ? 'Cijela epizoda' : 'Full Episode', insert: '@episode ' },
+      ...tree.scenes.slice(0, 6).map((sc) => ({
+        label: `Scene ${sc.index + 1}: ${sc.title.slice(0, 26)} (#${sc.startOrder + 1}–#${sc.endOrder + 1})`,
+        insert: `@scene:${sc.index + 1} `,
+      })),
       ...project.speakers.map((s) => ({
         label: `Speaker: ${s.name}`,
         insert: `@${s.name} `,
@@ -92,8 +98,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     ];
     return items
       .filter((i) => !q || i.label.toLowerCase().includes(q) || i.insert.toLowerCase().includes(q))
-      .slice(0, 5);
-  }, [inputValue, project.speakers, project.blocks, isHr]);
+      .slice(0, 6);
+  }, [inputValue, project, isHr]);
 
   return (
     <div

@@ -47,6 +47,7 @@ export {
   buildBilingualAdapterPrompt,
   buildFallbackBilingualAdaptation,
   adaptBlockBilingually,
+  adaptDialogueSequence,
 } from './agent/bilingualAdapterAgent';
 
 export {
@@ -83,6 +84,7 @@ export {
   resolvePromptReferences,
   buildAgentContextEnvelope,
   createBlocksContextBlock,
+  createSceneContextBlock,
   createSelectionContextBlock,
   createSpeakerContextBlock,
   createFullEpisodeContextBlock,
@@ -92,10 +94,91 @@ export {
 } from './agent/agentContextBuilder';
 
 export {
+  computeToneSpectrum,
+  extractSpeakerVoiceFingerprints,
+  buildNarrativeTree,
+  findSceneForBlock,
+  findGroundedCallbacks,
+  formatNarrativeTreeForPrompt,
+} from './agent/narrativeTreeEngine';
+
+export {
+  type LinguisticValidationIssue,
+  buildWorkingLanguageResonance,
+  buildNarrativeExpressionDirectives,
+  buildCastVoiceDnaBlock,
+  buildUnifiedCraftKernel,
+  validateCroatianGenderConcord,
+  validateDubrovnikIntegrity,
+} from './agent/languageCraftEngine';
+
+export {
+  createAgentRunBlackboard,
+  refreshBlackboardNarrativeTree,
+  recordBlackboardPhase,
+  recordBlackboardDocumentMap,
+  recordBlackboardFinding,
+  mergeBlackboardGlossary,
+  recordBlackboardResearch,
+  formatBlackboardForPrompt,
+} from './agent/agentBlackboard';
+
+export {
+  DEFAULT_MAX_BLOCKS_PER_CHUNK,
+  DEFAULT_MAX_TARGET_TOKENS_PER_CHUNK,
+  DEFAULT_MAX_DOC_CHARS_PER_CHUNK,
+  type BlockExecutionChunk,
+  type DocumentTextChunk,
+  estimateRecommendedChunkCount,
+  partitionBlocksIntoSceneChunks,
+  partitionDocumentIntoChunks,
+  createInitialCarryForwardState,
+  formatCarryForwardStateForPrompt,
+  updateCarryForwardFromOutputs,
+  mergeTokenUsage,
+} from './agent/contextChunker';
+
+export {
+  type ScriptSearchHit,
+  searchScriptBlocks,
+  inspectSpeakerLines,
+  inspectAttachmentSection,
+  getSceneByOneBasedIndex,
+  gatherGroundedContext,
+} from './agent/agentQueryTools';
+
+export {
+  type SplitAndFuseChunkResult,
+  type SplitAndFusePipelineResult,
+  runSplitAndFuseBlockPipeline,
+} from './agent/agentPipeline';
+
+export {
+  type DocumentReconOptions,
+  type DocumentExtractionOptions,
+  type DocumentExtractionResult,
+  buildLocalDocumentStructureMap,
+  analyzeDocumentStructure,
+  extractScriptFromDocument,
+} from './agent/documentIntelligenceAgent';
+
+export {
+  type SfxDesignProposal,
+  buildFallbackSfxDesign,
+  designSfxCueWithAi,
+} from './agent/sfxDirectorAgent';
+
+export {
+  buildDeterministicStoryAudit,
+  runStoryAuditWithAi,
+} from './agent/storyAuditAgent';
+
+export {
   SKILL_REGISTRY,
   getSkillById,
   getSkillsForCompartment,
   resolveSlashCommand,
+  executeSkillById,
   buildSkillCatalogPrompt,
 } from './agent/skills/skillRegistry';
 

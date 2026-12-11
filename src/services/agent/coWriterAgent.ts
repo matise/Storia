@@ -28,6 +28,9 @@ import {
   extractContextKeywords,
   formatRecentChatHistoryForPrompt,
 } from './agentContextBuilder';
+import { buildUnifiedCraftKernel } from './languageCraftEngine';
+import { formatNarrativeTreeForPrompt } from './narrativeTreeEngine';
+import { NarrativeTree } from '../../types/agent';
 
 export interface CoWriterContextOptions {
   precedingBlocks?: ScriptBlock[];
@@ -858,6 +861,8 @@ export async function generateNextSceneBeats(options: {
   mode?: CoWriterWorkflowMode;
   dialect?: CroatianDialect;
   dubrovnikRegister?: DubrovnikRegister;
+  narrativeTree?: NarrativeTree;
+  groundedCallbacks?: ScriptBlock[];
   fetchImpl?: typeof fetch;
   abortSignal?: AbortSignal;
 }): Promise<CoWriterBeatCandidate[]> {
@@ -882,6 +887,8 @@ export async function generateNextSceneBeats(options: {
     mode = 'scene_beats',
     dialect,
     dubrovnikRegister,
+    narrativeTree,
+    groundedCallbacks = [],
     fetchImpl = fetch,
     abortSignal,
   } = options;
@@ -1065,9 +1072,35 @@ export async function generateNextSceneBeats(options: {
     energyPreset
   );
 
+  const craftKernel = buildUnifiedCraftKernel({
+    language,
+    dialect,
+    dubrovnikRegister,
+    narrativeTree,
+    speakers,
+    includeVoiceDna: true,
+  });
+
+  const storyTreeSummary = narrativeTree
+    ? formatNarrativeTreeForPrompt(narrativeTree, selectedBlockId)
+    : '';
+
+  const callbacksSection =
+    groundedCallbacks.length > 0
+      ? `GROUNDED LONG-RANGE STORY CALLBACKS (earlier beats connected by motifs/entities):\n` +
+        groundedCallbacks
+          .map((b) => {
+            const spk = speakers.find((s) => s.id === b.speakerId)?.name ?? b.type.toUpperCase();
+            return `#${b.order + 1} [${b.type}] ${spk}: "${b.text}"`;
+          })
+          .join('\n')
+      : '';
+
   const promptText = [
     modeRolePrompt,
     episodeHeader,
+    storyTreeSummary,
+    craftKernel,
     `Available Speakers:\n${speakerList}`,
     `Recent Script Context (Anchored at Selection):\n${contextLines}`,
     selectedText?.trim()
@@ -1076,6 +1109,7 @@ export async function generateNextSceneBeats(options: {
     followingLines
       ? `Upcoming Blocks After Selection (bridge smoothly toward these if continuing mid-script):\n${followingLines}`
       : '',
+    callbacksSection,
     directionHint ? `Director Hint / Topic Prompt: ${directionHint}` : '',
     conversationalFlowRules,
     researchInfluencePrompt,

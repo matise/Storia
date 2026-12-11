@@ -55,7 +55,9 @@ export type AgentSkillId =
   | 'cast_extractor'
   | 'speaker_dsp_designer'
   | 'episode_blueprint'
-  | 'sfx_director';
+  | 'sfx_director'
+  | 'document_ingestor'
+  | 'story_auditor';
 
 export type AgentSkillScope =
   | 'selection'
@@ -122,11 +124,21 @@ export interface CastExtractionCardMember {
   name: string;
   gender: Speaker['gender'];
   age: string;
+  archetype?: string;
   roleSummary?: string;
   personaPrompt: string;
   actingNotes: string;
   baseVoice?: string;
   stylePrompt?: string;
+  speakingRate?: number;
+  pitchAdjustment?: number;
+  lowShelfGainDb?: number;
+  midPeakGainDb?: number;
+  highShelfGainDb?: number;
+  sampleDialogue?: string;
+  acousticRationale?: string;
+  matchedExistingSpeakerId?: string;
+  reconciliationAction?: 'create' | 'enrich_existing';
 }
 
 export interface CastExtractionCardData {
@@ -186,6 +198,286 @@ export interface SequenceDoctorResult {
   emotionalTrajectory: string;
   direction: DoctorDirectionConfig;
   diffs: SequenceDoctorBlockDiff[];
+  chunksProcessed?: number;
+  executionSource?: 'gemini_live' | 'local_fallback' | 'hybrid';
+  modelUsed?: string;
+  fallbackReason?: string;
+  tokenUsage?: {
+    promptTokens?: number;
+    outputTokens?: number;
+    totalTokens?: number;
+  };
+}
+
+export interface BilingualSequenceBlockDiff {
+  blockId: string;
+  blockOrder: number;
+  speakerName: string;
+  beforeText: string;
+  afterText: string;
+  beforeDirectorNotes?: string;
+  afterDirectorNotes?: string;
+  genderAgreementApplied: string;
+  culturalNotes?: string;
+}
+
+export interface BilingualSequenceResult {
+  sourceLang: SupportedLanguage;
+  targetLang: SupportedLanguage;
+  dialectApplied?: CroatianDialect;
+  dubrovnikRegister?: DubrovnikRegister;
+  summary: string;
+  glossaryTerms: Record<string, string>;
+  diffs: BilingualSequenceBlockDiff[];
+  chunksProcessed?: number;
+  executionSource?: 'gemini_live' | 'local_fallback' | 'hybrid';
+  modelUsed?: string;
+  fallbackReason?: string;
+  tokenUsage?: {
+    promptTokens?: number;
+    outputTokens?: number;
+    totalTokens?: number;
+  };
+}
+
+/**
+ * Storytelling Tree & Narrative Graph Schemas
+ */
+export type NarrativeToneDimension =
+  | 'comedy_satire'
+  | 'scifi_tech'
+  | 'podcast_talk'
+  | 'coastal_mediterranean'
+  | 'historical_period'
+  | 'fantasy_myth'
+  | 'intimate_drama'
+  | 'thriller_mystery'
+  | 'contemporary_drama';
+
+export interface ToneSpectrum {
+  primary: NarrativeToneDimension;
+  secondary?: NarrativeToneDimension;
+  weights: Partial<Record<NarrativeToneDimension, number>>;
+}
+
+export interface NarrativeBeatCluster {
+  id: string;
+  sceneId: string;
+  kind: 'exchange' | 'monologue' | 'narration_bridge' | 'acoustic_transition';
+  blockIds: string[];
+  startOrder: number;
+  endOrder: number;
+  speakerIds: string[];
+  energySummary: string;
+}
+
+export interface NarrativeSceneNode {
+  id: string;
+  index: number;
+  title: string;
+  blockIds: string[];
+  startOrder: number;
+  endOrder: number;
+  participatingSpeakerIds: string[];
+  dominantSpeakerId?: string;
+  acousticSetting: string;
+  emotionalArc: string;
+  estimatedDurationSec: number;
+  compactDigest: string;
+  beats: NarrativeBeatCluster[];
+}
+
+export interface SpeakerVoiceFingerprint {
+  speakerId: string;
+  speakerName: string;
+  gender: Speaker['gender'];
+  age: string;
+  lineCount: number;
+  avgWordsPerTurn: number;
+  sampleSignatureLines: string[];
+  recurringVocab: string[];
+  dominantDirectorCues: string[];
+  primaryInterlocutors: string[];
+  baseVoice: string;
+  eqTilt: 'warm' | 'bright' | 'mid_forward' | 'balanced';
+  hasReverb: boolean;
+}
+
+export interface NarrativeContinuityHotspot {
+  kind:
+    | 'long_monologue'
+    | 'missing_director_notes'
+    | 'flat_pacing'
+    | 'duplicate_base_voice'
+    | 'gender_concord_suspect'
+    | 'dubrovnik_dialect_slip';
+  severity: 'info' | 'warning';
+  blockIds: string[];
+  speakerIds?: string[];
+  message: string;
+}
+
+export interface NarrativeTree {
+  contentHash: string;
+  episodeTitle: string;
+  episodeSynopsis: string;
+  genre: string;
+  language: SupportedLanguage;
+  dialect: CroatianDialect;
+  dubrovnikRegister: DubrovnikRegister;
+  toneSpectrum: ToneSpectrum;
+  totalBlocks: number;
+  totalEstimatedDurationSec: number;
+  avgPauseMs: number;
+  scenes: NarrativeSceneNode[];
+  speakerFingerprints: SpeakerVoiceFingerprint[];
+  keyEntities: string[];
+  linkedResearchByScene: Record<string, string[]>;
+  hotspots: NarrativeContinuityHotspot[];
+}
+
+/**
+ * Two-Pass Document Intelligence Schemas
+ */
+export type DetectedDocumentKind =
+  | 'podcast_transcript'
+  | 'screenplay_fountain'
+  | 'stage_play'
+  | 'audio_drama_script'
+  | 'prose_narrative'
+  | 'character_bible'
+  | 'interview_notes'
+  | 'mixed_document';
+
+export interface DocumentDiscoveredSpeaker {
+  canonicalName: string;
+  aliases: string[];
+  inferredGender: Speaker['gender'];
+  inferredAge: string;
+  roleSummary: string;
+  personaHints: string;
+  speakingStyle: string;
+  estimatedTurns: number;
+  matchedExistingSpeakerId?: string;
+  matchedExistingSpeakerName?: string;
+}
+
+export interface DocumentSectionSpan {
+  index: number;
+  title: string;
+  timestamp?: string;
+  startChar: number;
+  endChar: number;
+  summary?: string;
+}
+
+export interface DocumentStructureMap {
+  documentName: string;
+  documentKind: DetectedDocumentKind;
+  detectedLanguage: SupportedLanguage;
+  detectedDialect: CroatianDialect;
+  detectedRegister?: DubrovnikRegister;
+  inferredTitle: string;
+  inferredSynopsis: string;
+  inferredGenre: string;
+  scriptStartChar: number;
+  scriptEndChar: number;
+  hasNonScriptPreamble: boolean;
+  formulationPattern: string;
+  discoveredSpeakers: DocumentDiscoveredSpeaker[];
+  sections: DocumentSectionSpan[];
+  totalChars: number;
+  confidence: number;
+  executionSource: 'gemini_live' | 'local_fallback';
+}
+
+export interface DocumentAnalysisCardData {
+  structureMap: DocumentStructureMap;
+  extractedCandidate?: CoWriterBeatCandidate;
+  producedCandidate?: CoWriterBeatCandidate;
+  extractedCast?: CastExtractionCardMember[];
+  chunksProcessed?: number;
+}
+
+/**
+ * Story Continuity & Craft Audit Schemas
+ */
+export interface StoryAuditFinding {
+  id: string;
+  category:
+    | 'pacing'
+    | 'voice_consistency'
+    | 'gender_concord'
+    | 'dialect_integrity'
+    | 'continuity'
+    | 'acoustic_staging';
+  severity: 'info' | 'warning' | 'critical';
+  title: string;
+  detail: string;
+  blockIds: string[];
+  speakerIds?: string[];
+  suggestedFixPrompt?: string;
+}
+
+export interface StoryAuditResult {
+  summary: string;
+  overallHealthScore: number;
+  sceneCount: number;
+  findings: StoryAuditFinding[];
+  executionSource: 'gemini_live' | 'local_fallback' | 'hybrid';
+  modelUsed?: string;
+  fallbackReason?: string;
+}
+
+/**
+ * Cognitive Agent Pipeline Progress, Trace & Blackboard
+ */
+export type AgentPipelinePhase =
+  | 'preparing'
+  | 'grounding'
+  | 'chunking'
+  | 'executing'
+  | 'fusing'
+  | 'verifying'
+  | 'completed';
+
+export interface AgentPipelineProgress {
+  phase: AgentPipelinePhase;
+  label: string;
+  detail?: string;
+  chunkIndex?: number;
+  totalChunks?: number;
+  stepIndex?: number;
+  totalSteps?: number;
+}
+
+export interface AgentPipelineTrace {
+  phasesExecuted: AgentPipelinePhase[];
+  groundedCallbackBlockOrders: number[];
+  documentsAnalyzed: string[];
+  chunksProcessed: number;
+  verificationNotes: string[];
+  durationMs: number;
+}
+
+export interface ChunkCarryForwardState {
+  emotionalTemperature: string;
+  lastSpeakerName?: string;
+  lastLineClosing?: string;
+  glossary: Record<string, string>;
+  continuityDecisions: string[];
+}
+
+export interface AgentRunBlackboard {
+  runId: string;
+  narrativeTree: NarrativeTree;
+  documentMaps: Record<string, DocumentStructureMap>;
+  findings: string[];
+  glossary: Record<string, string>;
+  modifiedBlockIds: string[];
+  createdSpeakerIds: string[];
+  researchRecords: PersonaResearchRecord[];
+  trace: AgentPipelineTrace;
 }
 
 export interface AgentTaskRun {
@@ -195,6 +487,10 @@ export interface AgentTaskRun {
   skillId?: AgentSkillId;
   label: string;
   targetSummary: string;
+  phase?: AgentPipelinePhase;
+  phaseDetail?: string;
+  chunkIndex?: number;
+  totalChunks?: number;
   status: 'running' | 'completed' | 'failed' | 'aborted';
   startedAt: number;
   completedAt?: number;
@@ -208,9 +504,12 @@ export type AgentOperationCardKind =
   | 'doctor_options'
   | 'doctor_sequence_diff'
   | 'bilingual_diff'
+  | 'bilingual_sequence_diff'
   | 'research_card'
   | 'speaker_dsp_card'
-  | 'cast_extraction';
+  | 'cast_extraction'
+  | 'document_analysis'
+  | 'continuity_audit';
 
 export interface AgentOperationCard {
   id: string;
@@ -226,9 +525,12 @@ export interface AgentOperationCard {
     doctorOptions?: ScriptDoctorOption[];
     sequenceDiff?: SequenceDoctorResult;
     bilingualResult?: BilingualAdaptationResult;
+    bilingualSequenceDiff?: BilingualSequenceResult;
     researchRecord?: PersonaResearchRecord;
     speakerDspDesign?: SpeakerAiDesignResult;
     castExtraction?: CastExtractionCardData;
+    documentAnalysis?: DocumentAnalysisCardData;
+    continuityAudit?: StoryAuditResult;
   };
 }
 
@@ -245,9 +547,10 @@ export interface AgentTurnMessage {
   undoGroupId?: string;
   sources?: GroundingSource[];
   suggestedFollowUps?: string[];
-  executionSource?: 'gemini_live' | 'local_fallback';
+  executionSource?: 'gemini_live' | 'local_fallback' | 'hybrid';
   modelUsed?: string;
   fallbackReason?: string;
+  pipelineTrace?: AgentPipelineTrace;
   tokenUsage?: {
     promptTokens?: number;
     outputTokens?: number;
@@ -299,6 +602,9 @@ export interface AgentContextEnvelope {
   totalContextTokens: number;
   episodeIndexSummary: string;
   formattedContextPrompt: string;
+  narrativeTree?: NarrativeTree;
+  groundedCallbacks?: ScriptBlock[];
+  recommendedChunks?: number;
 }
 
 export interface SkillRuntimeOptions {
@@ -308,6 +614,8 @@ export interface SkillRuntimeOptions {
   temperature?: number;
   fetchImpl?: typeof fetch;
   abortSignal?: AbortSignal;
+  blackboard?: AgentRunBlackboard;
+  onProgress?: (progress: AgentPipelineProgress) => void;
 }
 
 export interface SkillExecutionResult {
@@ -317,14 +625,23 @@ export interface SkillExecutionResult {
   operationCards: AgentOperationCard[];
   suggestedFollowUps: string[];
   sources?: GroundingSource[];
-  executionSource?: 'gemini_live' | 'local_fallback';
+  executionSource?: 'gemini_live' | 'local_fallback' | 'hybrid';
   modelUsed?: string;
   fallbackReason?: string;
+  pipelineTrace?: AgentPipelineTrace;
   tokenUsage?: {
     promptTokens?: number;
     outputTokens?: number;
     totalTokens?: number;
   };
+}
+
+export interface AgentSkillCapabilities {
+  supportsChunking?: boolean;
+  usesDocumentIntelligence?: boolean;
+  readsStoryTree?: boolean;
+  mutatesScript?: boolean;
+  readOnly?: boolean;
 }
 
 export interface AgentSkillDefinition {
@@ -337,8 +654,16 @@ export interface AgentSkillDefinition {
   descriptionHr: string;
   supportedScopes: AgentSkillScope[];
   allowedTools: AgentToolType[];
+  capabilities?: AgentSkillCapabilities;
   buildPromptFragment: (ctx: AgentContextEnvelope) => string;
   buildQuickChips: (ctx: AgentContextEnvelope) => string[];
+  /** Unified skill execution entry point (live Gemini + Split-and-Fuse + verified local fallback). */
+  execute?: (
+    ctx: AgentContextEnvelope,
+    instruction: string,
+    runtime?: SkillRuntimeOptions
+  ) => Promise<SkillExecutionResult>;
+  /** Backward-compatible alias that routes to `execute`. */
   runLocalFallback: (
     ctx: AgentContextEnvelope,
     instruction: string,
@@ -378,11 +703,19 @@ export function getDefaultSkillsForCompartment(
         'bilingual_adapter',
         'persona_research',
         'speaker_dsp_designer',
+        'document_ingestor',
+        'story_auditor',
       ];
     case 'cowriter':
-      return ['scene_cowriter', 'complete_story', 'podcast_architect', 'sfx_director'];
+      return [
+        'scene_cowriter',
+        'complete_story',
+        'podcast_architect',
+        'document_ingestor',
+        'sfx_director',
+      ];
     case 'dialogue_doctor':
-      return ['script_doctor'];
+      return ['script_doctor', 'story_auditor'];
     case 'bilingual_adapter':
       return ['bilingual_adapter', 'dubrovnik_dialect'];
     case 'persona_research':

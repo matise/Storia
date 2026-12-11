@@ -10,6 +10,7 @@ import {
   GeminiTextModelId,
   Gender,
   normalizeGeminiVoiceName,
+  Project,
   Speaker,
   SpeakerAiDesignResult,
   StateVariableFilterEffectConfig,
@@ -17,9 +18,12 @@ import {
 } from '../../types/storia';
 import {
   buildDubrovnikAgentInstructions,
-  buildGeminiEndpoint,
-  stripMarkdownJsonFence,
 } from './dubrovnikAgentInstructions';
+import {
+  callGeminiGenerateContent,
+  extractJsonFromGeminiText,
+} from '../geminiClient';
+import { buildNarrativeTree } from './narrativeTreeEngine';
 
 export type SpeakerArchetypePresetId =
   | 'broadcast_host'
@@ -442,21 +446,27 @@ function normalizeEffectStack(
 export async function designSpeakerProfileWithAi(params: {
   prompt: string;
   speaker: Speaker;
+  project?: Project;
+  siblingSpeakers?: Speaker[];
   language: SupportedLanguage;
   dialect?: CroatianDialect;
   dubrovnikRegister?: DubrovnikRegister;
   apiKey?: string | null;
   textModel?: GeminiTextModelId;
+  fetchImpl?: typeof fetch;
   abortSignal?: AbortSignal;
 }): Promise<SpeakerAiDesignResult> {
   const {
     prompt,
     speaker,
+    project,
+    siblingSpeakers,
     language,
     dialect,
     dubrovnikRegister,
     apiKey,
     textModel,
+    fetchImpl = typeof fetch !== 'undefined' ? fetch : undefined,
     abortSignal,
   } = params;
 
@@ -467,7 +477,23 @@ export async function designSpeakerProfileWithAi(params: {
     dialect
   );
 
-  if (!apiKey || apiKey.trim().length < 10) {
+  // Deduplicate baseVoice even in offline fallback when sibling speakers are provided
+  const siblings = (siblingSpeakers ?? project?.speakers ?? []).filter(
+    (s) => s.id !== speaker.id
+  );
+  const usedVoices = new Set(siblings.map((s) => s.voice.baseVoice.toLowerCase()));
+  if (usedVoices.has(fallback.baseVoice.toLowerCase())) {
+    const alternative = GEMINI_VOICE_CATALOG.find(
+      (v) =>
+        (fallback.gender === 'female' ? v.register === 'female' : v.register === 'male') &&
+        !usedVoices.has(v.id.toLowerCase())
+    );
+    if (alternative) {
+      fallback.baseVoice = alternative.id;
+    }
+  }
+
+  if (!apiKey || apiKey.trim().length < 10 || !fetchImpl) {
     return fallback;
   }
 
@@ -478,48 +504,74 @@ export async function designSpeakerProfileWithAi(params: {
       dialect,
       dubrovnikRegister
     );
-    const endpoint = buildGeminiEndpoint(
-      textModel ?? 'gemini-2.5-flash',
-      apiKey.trim()
-    );
 
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: abortSignal,
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemInstruction }],
+    // Build Ensemble Acoustic Context (sibling voices, EQ pockets, speaker's actual lines & scene acoustic space)
+    const ensembleLines: string[] = [];
+    if (siblings.length > 0) {
+      ensembleLines.push(
+        `ENSEMBLE ACOUSTIC CONTEXT (avoid duplicate baseVoices & carve complementary EQ pockets):`
+      );
+      for (const sib of siblings) {
+        const eq = sib.voice.acoustics.biquadEq;
+        ensembleLines.push(
+          `- ${sib.name} (${sib.gender}): baseVoice=${sib.voice.baseVoice}, rate=${sib.voice.speakingRate}x, EQ=[L:${eq?.lowShelfGainDb ?? 0}dB, M:${eq?.midPeakGainDb ?? 0}dB, H:${eq?.highShelfGainDb ?? 0}dB]`
+        );
+      }
+    }
+    if (project) {
+      const tree = buildNarrativeTree(project);
+      const fp = tree.speakerFingerprints.find((f) => f.speakerId === speaker.id);
+      if (fp && fp.sampleSignatureLines.length > 0) {
+        ensembleLines.push(
+          `SPEAKER'S ACTUAL LINES IN THIS EPISODE:\n${fp.sampleSignatureLines.map((l) => `- "${l}"`).join('\n')}`
+        );
+      }
+      const sceneSpaces = Array.from(
+        new Set(tree.scenes.map((sc) => sc.acousticSetting))
+      ).slice(0, 3);
+      if (sceneSpaces.length > 0) {
+        ensembleLines.push(`EPISODE ACOUSTIC SPACES: ${sceneSpaces.join(' | ')}`);
+      }
+    }
+
+    const userText = [
+      `Speaker Name: ${speaker.name}`,
+      `Current Gender: ${speaker.gender} | Current Age: ${speaker.age}`,
+      speaker.personaPrompt ? `Current Persona: ${speaker.personaPrompt}` : '',
+      ensembleLines.join('\n'),
+      `User Voice & DSP Request: ${prompt.trim() || 'Optimize broadcast voice, persona, and studio DSP chain for this character within the ensemble.'}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const apiRes = await callGeminiGenerateContent({
+      modelId: textModel ?? 'gemini-2.5-flash',
+      apiKey: apiKey.trim(),
+      systemInstruction: {
+        parts: [{ text: systemInstruction }],
+      },
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: userText }],
         },
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: `Speaker Name: ${speaker.name}\nCurrent Gender: ${speaker.gender}\nCurrent Age: ${speaker.age}\nUser Voice & DSP Request: ${prompt.trim() || 'Optimize broadcast voice, persona, and studio DSP chain for this character.'}`,
-              },
-            ],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.45,
-          responseMimeType: 'application/json',
-        },
-      }),
+      ],
+      generationConfig: {
+        temperature: 0.45,
+        responseMimeType: 'application/json',
+      },
+      fetchImpl,
+      abortSignal,
     });
 
-    if (!response.ok) {
+    if (!apiRes.ok || !apiRes.rawText) {
       return fallback;
     }
 
-    const data = await response.json();
-    const rawText: string | undefined =
-      data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!rawText) {
+    const parsed = extractJsonFromGeminiText<Partial<SpeakerAiDesignResult>>(apiRes.rawText);
+    if (!parsed) {
       return fallback;
     }
-
-    const parsed = JSON.parse(stripMarkdownJsonFence(rawText)) as Partial<SpeakerAiDesignResult>;
 
     const validGender: Gender =
       parsed.gender === 'male' ||

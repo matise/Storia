@@ -1,18 +1,24 @@
 import React from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   Check,
   ExternalLink,
+  FileSearch,
   ListChecks,
+  Loader2,
   MessageSquarePlus,
   Play,
+  ShieldCheck,
   Sliders,
   Sparkles,
   UserPlus,
 } from 'lucide-react';
 import {
   AgentOperationCard,
+  BilingualSequenceResult,
   DirectorPlanStep,
+  DocumentAnalysisCardData,
   SequenceDoctorResult,
 } from '../../types/agent';
 import {
@@ -34,8 +40,12 @@ export interface OperationCardRendererProps {
   onInsertBeat?: (beat: CoWriterBeatCandidate) => void;
   onLoadBeatAsEpisode?: (beat: CoWriterBeatCandidate) => void;
   onApplyDoctorOption?: (opt: ScriptDoctorOption, targetBlockId?: string) => void;
-  onApplySequenceDiff?: (seq: SequenceDoctorResult) => void;
+  onApplySequenceDiff?: (seq: SequenceDoctorResult, selectedBlockIds?: string[]) => void;
   onApplyBilingualResult?: (res: BilingualAdaptationResult, targetBlockId?: string) => void;
+  onApplyBilingualSequence?: (
+    seq: BilingualSequenceResult,
+    selectedBlockIds?: string[]
+  ) => void;
   onInsertResearchRecord?: (rec: PersonaResearchRecord) => void;
   onSendStoryDirectionToCoWriter?: (
     rec: PersonaResearchRecord,
@@ -45,6 +55,12 @@ export interface OperationCardRendererProps {
   onAddExtractedCast?: (
     members: NonNullable<AgentOperationCard['data']['castExtraction']>['members']
   ) => void;
+  onImportDocumentAnalysis?: (
+    analysis: DocumentAnalysisCardData,
+    mode: 'load_episode' | 'insert_blocks' | 'reconcile_cast'
+  ) => void;
+  onJumpToBlock?: (blockId: string) => void;
+  onStageFixPrompt?: (prompt: string) => void;
 }
 
 export const OperationCardRenderer: React.FC<OperationCardRendererProps> = ({
@@ -57,12 +73,28 @@ export const OperationCardRenderer: React.FC<OperationCardRendererProps> = ({
   onApplyDoctorOption,
   onApplySequenceDiff,
   onApplyBilingualResult,
+  onApplyBilingualSequence,
   onInsertResearchRecord,
   onSendStoryDirectionToCoWriter,
   onApplySpeakerDsp,
   onAddExtractedCast,
+  onImportDocumentAnalysis,
+  onJumpToBlock,
+  onStageFixPrompt,
 }) => {
   const isHr = project.defaultLanguage === 'hr';
+  const [deselectedDiffIds, setDeselectedDiffIds] = React.useState<Set<string>>(
+    () => new Set()
+  );
+
+  const toggleDiffSelection = (blockId: string) => {
+    setDeselectedDiffIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(blockId)) next.delete(blockId);
+      else next.add(blockId);
+      return next;
+    });
+  };
 
   // 1. Studio Director Multi-Step Execution Plan Card
   if (card.kind === 'execution_plan' && card.data.plan) {
@@ -117,6 +149,11 @@ export const OperationCardRenderer: React.FC<OperationCardRendererProps> = ({
                 <span className="text-[10px] font-mono text-emerald-400 flex items-center gap-0.5 shrink-0">
                   <Check className="w-3 h-3" />
                   <span>{isHr ? 'Gotovo' : 'Done'}</span>
+                </span>
+              ) : step.status === 'running' ? (
+                <span className="text-[10px] font-mono text-indigo-300 flex items-center gap-1 shrink-0">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>{isHr ? 'Radi...' : 'Running'}</span>
                 </span>
               ) : (
                 onRunPlanStep && (
@@ -267,9 +304,12 @@ export const OperationCardRenderer: React.FC<OperationCardRendererProps> = ({
     );
   }
 
-  // 3b. Holistic Multi-Block Sequence Doctor Diff Card
+  // 3b. Holistic Multi-Block Sequence Doctor Diff Card (with selective per-block checkboxes)
   if (card.kind === 'doctor_sequence_diff' && card.data.sequenceDiff) {
     const seq = card.data.sequenceDiff;
+    const activeIds = seq.diffs
+      .filter((d) => !deselectedDiffIds.has(d.blockId))
+      .map((d) => d.blockId);
     return (
       <div
         data-testid="doctor-sequence-diff-card"
@@ -287,37 +327,137 @@ export const OperationCardRenderer: React.FC<OperationCardRendererProps> = ({
           <p className="text-[10px] text-emerald-200/80 italic">{seq.emotionalTrajectory}</p>
         )}
         <div className="space-y-1.5 max-h-48 overflow-y-auto">
-          {seq.diffs.map((d) => (
-            <div
-              key={d.blockId}
-              className="rounded bg-slate-950/85 border border-slate-800 p-1.5 space-y-0.5 text-[10px]"
-            >
-              <div className="flex items-center justify-between font-mono text-[9px] text-slate-400">
-                <span className="text-indigo-300 font-semibold">
-                  #{d.blockOrder + 1} {d.speakerName}
-                </span>
-                <span>
-                  {d.afterDirectorNotes ? `[${d.afterDirectorNotes}] ` : ''}
-                  {d.afterPauseMs ? `${d.afterPauseMs}ms` : ''}
-                </span>
+          {seq.diffs.map((d) => {
+            const checked = !deselectedDiffIds.has(d.blockId);
+            return (
+              <div
+                key={d.blockId}
+                className={`rounded bg-slate-950/85 border p-1.5 space-y-0.5 text-[10px] ${
+                  checked ? 'border-slate-800' : 'border-slate-900 opacity-55'
+                }`}
+              >
+                <div className="flex items-center justify-between font-mono text-[9px] text-slate-400">
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleDiffSelection(d.blockId)}
+                      className="accent-emerald-500"
+                    />
+                    <span className="text-indigo-300 font-semibold">
+                      #{d.blockOrder + 1} {d.speakerName}
+                    </span>
+                  </label>
+                  <span>
+                    {d.afterDirectorNotes ? `[${d.afterDirectorNotes}] ` : ''}
+                    {d.afterPauseMs ? `${d.afterPauseMs}ms` : ''}
+                  </span>
+                </div>
+                <p className="text-slate-500 line-through truncate">{d.beforeText}</p>
+                <p className="text-slate-100">{d.afterText}</p>
               </div>
-              <p className="text-slate-500 line-through truncate">{d.beforeText}</p>
-              <p className="text-slate-100">{d.afterText}</p>
-            </div>
-          ))}
+            );
+          })}
         </div>
         {onApplySequenceDiff && (
           <button
             type="button"
             data-testid="apply-sequence-diff-btn"
-            onClick={() => onApplySequenceDiff(seq)}
-            className="w-full py-1 px-2 rounded bg-emerald-700/85 hover:bg-emerald-600 text-white text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+            disabled={activeIds.length === 0}
+            onClick={() => onApplySequenceDiff(seq, activeIds)}
+            className="w-full py-1 px-2 rounded bg-emerald-700/85 hover:bg-emerald-600 disabled:opacity-40 text-white text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
           >
             <Check className="w-3 h-3" />
             <span>
               {isHr
-                ? `Primijeni svih ${seq.diffs.length} blokova (1 Undo)`
-                : `Apply All ${seq.diffs.length} Blocks (1 Undo)`}
+                ? `Primijeni ${activeIds.length}/${seq.diffs.length} blokova (1 Undo)`
+                : `Apply ${activeIds.length}/${seq.diffs.length} Blocks (1 Undo)`}
+            </span>
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  // 3c. Split-and-Fuse Bilingual / Dubrovnik Sequence Diff Card
+  if (card.kind === 'bilingual_sequence_diff' && card.data.bilingualSequenceDiff) {
+    const seq = card.data.bilingualSequenceDiff;
+    const activeIds = seq.diffs
+      .filter((d) => !deselectedDiffIds.has(d.blockId))
+      .map((d) => d.blockId);
+    const glossaryPairs = Object.entries(seq.glossaryTerms ?? {}).slice(0, 6);
+    return (
+      <div
+        data-testid="bilingual-sequence-diff-card"
+        className="rounded-lg bg-amber-950/25 border border-amber-700/50 p-2.5 space-y-2 text-[11px]"
+      >
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="font-semibold text-amber-300">
+            {card.title || `${seq.sourceLang.toUpperCase()} → ${seq.targetLang.toUpperCase()}`}
+          </span>
+          {seq.chunksProcessed && seq.chunksProcessed > 1 && (
+            <span className="text-[9px] font-mono px-1.5 py-0 rounded bg-slate-950 border border-amber-700/50 text-amber-200">
+              {seq.chunksProcessed} chunks
+            </span>
+          )}
+        </div>
+        {glossaryPairs.length > 0 && (
+          <div className="flex flex-wrap gap-1">
+            {glossaryPairs.map(([src, dst]) => (
+              <span
+                key={src}
+                className="px-1.5 py-0 rounded bg-slate-950 border border-slate-800 text-[9px] font-mono text-amber-200"
+              >
+                {src}→{dst}
+              </span>
+            ))}
+          </div>
+        )}
+        <div className="space-y-1.5 max-h-48 overflow-y-auto">
+          {seq.diffs.map((d) => {
+            const checked = !deselectedDiffIds.has(d.blockId);
+            return (
+              <div
+                key={d.blockId}
+                className={`rounded bg-slate-950/85 border p-1.5 space-y-0.5 text-[10px] ${
+                  checked ? 'border-slate-800' : 'border-slate-900 opacity-55'
+                }`}
+              >
+                <div className="flex items-center justify-between font-mono text-[9px] text-slate-400">
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleDiffSelection(d.blockId)}
+                      className="accent-amber-500"
+                    />
+                    <span className="text-amber-200 font-semibold">
+                      #{d.blockOrder + 1} {d.speakerName}
+                    </span>
+                  </label>
+                  <span className="text-emerald-400 truncate max-w-[120px]">
+                    {d.genderAgreementApplied}
+                  </span>
+                </div>
+                <p className="text-slate-500 line-through truncate">{d.beforeText}</p>
+                <p className="text-slate-100">{d.afterText}</p>
+              </div>
+            );
+          })}
+        </div>
+        {onApplyBilingualSequence && (
+          <button
+            type="button"
+            data-testid="apply-bilingual-sequence-btn"
+            disabled={activeIds.length === 0}
+            onClick={() => onApplyBilingualSequence(seq, activeIds)}
+            className="w-full py-1 px-2 rounded bg-amber-700/85 hover:bg-amber-600 disabled:opacity-40 text-white text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+          >
+            <Check className="w-3 h-3" />
+            <span>
+              {isHr
+                ? `Primijeni ${activeIds.length}/${seq.diffs.length} blokova (1 Undo)`
+                : `Apply ${activeIds.length}/${seq.diffs.length} Blocks (1 Undo)`}
             </span>
           </button>
         )}
@@ -494,8 +634,25 @@ export const OperationCardRenderer: React.FC<OperationCardRendererProps> = ({
               key={idx}
               className="px-2 py-1 rounded bg-slate-950/80 border border-slate-800 text-[10px]"
             >
-              <span className="font-semibold text-amber-200">{m.name}</span>{' '}
-              <span className="text-slate-400">({m.gender}, {m.age})</span>
+              <div className="flex items-center justify-between gap-1">
+                <span>
+                  <span className="font-semibold text-amber-200">{m.name}</span>{' '}
+                  <span className="text-slate-400">({m.gender}, {m.age})</span>
+                </span>
+                {m.reconciliationAction && (
+                  <span
+                    className={`px-1 py-0 rounded text-[8px] font-mono ${
+                      m.reconciliationAction === 'enrich_existing'
+                        ? 'bg-emerald-950 border border-emerald-700/60 text-emerald-300'
+                        : 'bg-indigo-950 border border-indigo-700/60 text-indigo-300'
+                    }`}
+                  >
+                    {m.reconciliationAction === 'enrich_existing'
+                      ? isHr ? 'Uskladi' : 'Enrich'
+                      : isHr ? 'Novi' : 'New'}
+                  </span>
+                )}
+              </div>
               <p className="text-slate-400 truncate">{m.personaPrompt}</p>
             </div>
           ))}
@@ -509,10 +666,182 @@ export const OperationCardRenderer: React.FC<OperationCardRendererProps> = ({
           >
             <UserPlus className="w-3 h-3" />
             <span>
-              {isHr ? `Dodaj ${members.length} uloga u postavu` : `Add ${members.length} Cast Members`}
+              {isHr ? `Uskladi/Dodaj ${members.length} uloga` : `Reconcile/Add ${members.length} Cast Members`}
             </span>
           </button>
         )}
+      </div>
+    );
+  }
+
+  // 8. Two-Pass Document Intelligence Analysis Card
+  if (card.kind === 'document_analysis' && card.data.documentAnalysis) {
+    const analysis = card.data.documentAnalysis;
+    const map = analysis.structureMap;
+    const blockCount = analysis.extractedCandidate?.blocks.length ?? 0;
+    return (
+      <div
+        data-testid="document-analysis-card"
+        className="rounded-lg bg-cyan-950/25 border border-cyan-700/50 p-2.5 space-y-2 text-[11px]"
+      >
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="font-semibold text-cyan-200 flex items-center gap-1.5 truncate">
+            <FileSearch className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <span className="truncate">{map.inferredTitle || map.documentName}</span>
+          </span>
+          <span className="text-[9px] font-mono px-1.5 py-0 rounded bg-slate-950 border border-cyan-800/60 text-cyan-300 shrink-0">
+            {map.documentKind} • {map.detectedLanguage.toUpperCase()}
+          </span>
+        </div>
+
+        <p className="text-[10px] text-slate-300 leading-snug">
+          {map.formulationPattern}
+        </p>
+
+        {map.discoveredSpeakers.length > 0 && (
+          <div className="flex flex-wrap gap-1">
+            {map.discoveredSpeakers.map((sp, i) => (
+              <span
+                key={i}
+                className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-[9px] font-mono text-indigo-200"
+              >
+                {sp.canonicalName} ({sp.inferredGender}) →{' '}
+                {sp.matchedExistingSpeakerName ?? (isHr ? 'Novi' : 'New')}
+              </span>
+            ))}
+          </div>
+        )}
+
+        <div className="flex flex-col gap-1">
+          {onImportDocumentAnalysis && blockCount > 0 && (
+            <>
+              <button
+                type="button"
+                data-testid="doc-analysis-load-episode-btn"
+                onClick={() => onImportDocumentAnalysis(analysis, 'load_episode')}
+                className="w-full py-1 px-2 rounded bg-cyan-700/85 hover:bg-cyan-600 text-white text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <Check className="w-3 h-3" />
+                <span>
+                  {isHr
+                    ? `Učitaj kao cijelu epizodu (${blockCount} blokova)`
+                    : `Load as Full Episode (${blockCount} blocks)`}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="doc-analysis-insert-blocks-btn"
+                onClick={() => onImportDocumentAnalysis(analysis, 'insert_blocks')}
+                className="w-full py-1 px-2 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-[10px] font-medium flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <MessageSquarePlus className="w-3 h-3 text-emerald-400" />
+                <span>
+                  {isHr
+                    ? `Umetni blokove u scenarij (${blockCount})`
+                    : `Insert Blocks into Script (${blockCount})`}
+                </span>
+              </button>
+            </>
+          )}
+          {onImportDocumentAnalysis && (analysis.extractedCast?.length ?? 0) > 0 && (
+            <button
+              type="button"
+              data-testid="doc-analysis-sync-cast-btn"
+              onClick={() => onImportDocumentAnalysis(analysis, 'reconcile_cast')}
+              className="w-full py-1 px-2 rounded bg-amber-950/70 hover:bg-amber-900/70 border border-amber-700/60 text-amber-200 text-[10px] font-medium flex items-center justify-center gap-1 cursor-pointer"
+            >
+              <UserPlus className="w-3 h-3" />
+              <span>
+                {isHr
+                  ? `Uskladi postavu (${analysis.extractedCast!.length} likova)`
+                  : `Sync Cast (${analysis.extractedCast!.length} speakers)`}
+              </span>
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // 9. Story Continuity & Craft Audit Card
+  if (card.kind === 'continuity_audit' && card.data.continuityAudit) {
+    const audit = card.data.continuityAudit;
+    return (
+      <div
+        data-testid="continuity-audit-card"
+        className="rounded-lg bg-indigo-950/25 border border-indigo-700/50 p-2.5 space-y-2 text-[11px]"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-semibold text-indigo-200 flex items-center gap-1.5">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+            <span>{card.title || (isHr ? 'Revizija priče' : 'Story Audit')}</span>
+          </span>
+          <span className="px-1.5 py-0 rounded bg-slate-950 border border-emerald-700/50 font-mono text-[10px] text-emerald-300">
+            {audit.overallHealthScore}/100
+          </span>
+        </div>
+
+        <div className="space-y-1.5 max-h-52 overflow-y-auto">
+          {audit.findings.length === 0 ? (
+            <p className="text-[10px] text-emerald-300">
+              {isHr
+                ? 'Nisu pronađeni problemi ritma, roda ili kontinuiteta!'
+                : 'No pacing, concord, or continuity issues detected!'}
+            </p>
+          ) : (
+            audit.findings.map((f) => (
+              <div
+                key={f.id}
+                className="rounded bg-slate-950/85 border border-slate-800 p-1.5 space-y-1 text-[10px]"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-semibold text-slate-200 flex items-center gap-1">
+                    <AlertTriangle
+                      className={`w-3 h-3 shrink-0 ${
+                        f.severity === 'critical'
+                          ? 'text-rose-400'
+                          : f.severity === 'warning'
+                            ? 'text-amber-400'
+                            : 'text-sky-400'
+                      }`}
+                    />
+                    <span>{f.title}</span>
+                  </span>
+                  <span className="text-[8px] font-mono uppercase text-slate-500">
+                    {f.category}
+                  </span>
+                </div>
+                <p className="text-slate-400 leading-snug">{f.detail}</p>
+                <div className="flex items-center gap-1 flex-wrap">
+                  {f.blockIds.slice(0, 3).map((bid) => {
+                    const blk = project.blocks.find((b) => b.id === bid);
+                    if (!blk || !onJumpToBlock) return null;
+                    return (
+                      <button
+                        key={bid}
+                        type="button"
+                        onClick={() => onJumpToBlock(bid)}
+                        className="px-1.5 py-0.2 rounded bg-slate-900 hover:bg-indigo-950 border border-slate-700 text-[9px] font-mono text-indigo-300 cursor-pointer"
+                      >
+                        #{blk.order + 1}
+                      </button>
+                    );
+                  })}
+                  {f.suggestedFixPrompt && onStageFixPrompt && (
+                    <button
+                      type="button"
+                      data-testid={`audit-fix-btn-${f.id}`}
+                      onClick={() => onStageFixPrompt(f.suggestedFixPrompt!)}
+                      className="ml-auto px-1.5 py-0.2 rounded bg-emerald-950/80 hover:bg-emerald-800/80 border border-emerald-700/60 text-[9px] text-emerald-200 cursor-pointer"
+                    >
+                      {isHr ? 'Pripremi popravak' : 'Stage Fix'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
       </div>
     );
   }

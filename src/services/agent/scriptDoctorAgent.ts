@@ -4,12 +4,15 @@ import {
   DubrovnikRegister,
   GeminiTextModelId,
   PersonaResearchRecord,
+  Project,
   ScriptBlock,
   ScriptDoctorOption,
   Speaker,
   SupportedLanguage,
 } from '../../types/storia';
 import {
+  AgentPipelineProgress,
+  AgentRunBlackboard,
   DoctorDirectionConfig,
   SequenceDoctorBlockDiff,
   SequenceDoctorResult,
@@ -24,6 +27,9 @@ import {
   extractJsonFromGeminiText,
 } from '../geminiClient';
 import { formatRecentChatHistoryForPrompt } from './agentContextBuilder';
+import { buildUnifiedCraftKernel } from './languageCraftEngine';
+import { formatCarryForwardStateForPrompt } from './contextChunker';
+import { runSplitAndFuseBlockPipeline } from './agentPipeline';
 
 export const DEFAULT_DOCTOR_DIRECTION: DoctorDirectionConfig = {
   tone: 'preserve',
@@ -483,13 +489,15 @@ function buildFallbackSequenceDoctor(options: {
 }
 
 /**
- * Holistic Multi-Block Sequence Doctor:
+ * Holistic Multi-Block Sequence Doctor (with Adaptive Split-and-Fuse Chunking):
  * Rewrites a selected sequence of blocks TOGETHER as one connected conversation,
- * considering surrounding beforeNeighbors & afterNeighbors, emotional baton-passing,
- * tone of voice shift, dynamic arc, directorNotes, and inter-block pauseAfterMs.
+ * automatically partitioning large selections (> 8 blocks) along scene boundaries
+ * with sliding overlap windows and carry-forward emotional state.
  */
 export async function doctorDialogueSequence(options: {
   selectedBlocks: ScriptBlock[];
+  allBlocks?: ScriptBlock[];
+  project?: Project;
   beforeNeighbors?: ScriptBlock[];
   afterNeighbors?: ScriptBlock[];
   speakers: Speaker[];
@@ -505,9 +513,13 @@ export async function doctorDialogueSequence(options: {
   modelId?: GeminiTextModelId;
   fetchImpl?: typeof fetch;
   abortSignal?: AbortSignal;
+  blackboard?: AgentRunBlackboard;
+  onProgress?: (progress: AgentPipelineProgress) => void;
 }): Promise<SequenceDoctorResult> {
   const {
     selectedBlocks,
+    allBlocks,
+    project,
     beforeNeighbors = [],
     afterNeighbors = [],
     speakers,
@@ -523,166 +535,271 @@ export async function doctorDialogueSequence(options: {
     modelId = 'gemini-3-flash-preview',
     fetchImpl = fetch,
     abortSignal,
+    blackboard,
+    onProgress,
   } = options;
 
   if (selectedBlocks.length === 0) {
-    return buildFallbackSequenceDoctor({
-      selectedBlocks: [],
-      speakers,
-      language,
-      direction,
-      dialect,
-      dubrovnikRegister,
-    });
-  }
-
-  if (!apiKey || apiKey.trim().length < 10) {
-    return buildFallbackSequenceDoctor({
-      selectedBlocks,
-      speakers,
-      language,
-      direction,
-      dialect,
-      dubrovnikRegister,
-    });
-  }
-
-  const fmt = (b: ScriptBlock) => {
-    const spk = speakers.find((s) => s.id === b.speakerId)?.name ?? b.type.toUpperCase();
-    return `#${b.order + 1} (id:${b.id}) [${b.type}] ${spk} (${b.directorNotes || 'neutral'}, pause:${b.pauseAfterMs ?? 400}ms): "${b.text}"`;
-  };
-
-  const dubrovnikPrompt =
-    language === 'hr' && dialect === 'dubrovnik'
-      ? buildDubrovnikAgentInstructions(dubrovnikRegister)
-      : '';
-
-  const prompt = [
-    `You are an elite Audio Drama Script Doctor and Dialogue Director reworking a CONNECTED SEQUENCE of ${selectedBlocks.length} blocks as ONE unified conversational dynamic.`,
-    episodeTitle ? `Episode: "${episodeTitle}" (${episodeGenre ?? 'Audio Drama'})` : '',
-    describeDoctorDirection(direction, language),
-    `CRITICAL CRAFT RULES:`,
-    `- Treat the selected blocks as a SINGLE breathing conversation, NEVER as isolated lines.`,
-    `- Pass emotional momentum from block N to block N+1: speakers must react to the previous speaker's exact tone, subtext, or closing beat.`,
-    `- Bridge cleanly FROM the BEFORE NEIGHBORS into the first selected block, and hand off smoothly FROM the last selected block into the AFTER NEIGHBORS.`,
-    `- Tune "pauseAfterMs" dynamically (90-180ms for interruptions/rapid banter, 300-450ms normal, 650-1100ms heavy emotional beat).`,
-    `- Update "directorNotes" so the vocal acting arc evolves organically across the exchange.`,
-    beforeNeighbors.length > 0
-      ? `BEFORE NEIGHBORS (do NOT rewrite, use for emotional lead-in):\n${beforeNeighbors.map(fmt).join('\n')}`
-      : '',
-    `SELECTED SEQUENCE TO REWRITE AS ONE ARC (${selectedBlocks.length} blocks):\n${selectedBlocks.map(fmt).join('\n')}`,
-    afterNeighbors.length > 0
-      ? `AFTER NEIGHBORS (do NOT rewrite, bridge smoothly toward these):\n${afterNeighbors.map(fmt).join('\n')}`
-      : '',
-    researchNotes.length > 0
-      ? `GENERALIZED RESEARCH CONTEXT:\n${researchNotes.slice(0, 2).map((r) => `- ${r.query}: ${r.objectiveSummary || r.personaResponse}`).join('\n')}`
-      : '',
-    customInstruction?.trim() ? `USER DIRECTION: "${customInstruction.trim()}"` : '',
-    dubrovnikPrompt,
-    `Language: ${language === 'hr' ? 'Croatian (hr)' : 'English (en)'}`,
-    `Return ONLY valid JSON:`,
-    `{`,
-    `  "arcSummary": "1-sentence summary of the rewritten conversational flow",`,
-    `  "emotionalTrajectory": "e.g. guarded hesitation -> sharp confrontation -> hushed realization",`,
-    `  "updates": [ { "blockId": "...", "text": "...", "directorNotes": "...", "pauseAfterMs": 320, "rationale": "..." } ]`,
-    `}`,
-  ]
-    .filter(Boolean)
-    .join('\n\n');
-
-  try {
-    const apiRes = await callGeminiGenerateContent({
-      modelId,
-      apiKey,
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: {
-        temperature: direction.intensity === 'bold' ? 0.8 : direction.intensity === 'subtle' ? 0.4 : 0.65,
-        responseMimeType: 'application/json',
-      },
-      fetchImpl,
-      abortSignal,
-    });
-
-    if (!apiRes.ok || !apiRes.rawText) {
-      return buildFallbackSequenceDoctor({
-        selectedBlocks,
-        speakers,
-        language,
-        direction,
-        dialect,
-        dubrovnikRegister,
-      });
-    }
-
-    const parsed = extractJsonFromGeminiText<{
-      arcSummary?: string;
-      emotionalTrajectory?: string;
-      updates?: Array<{
-        blockId?: string;
-        text?: string;
-        directorNotes?: string;
-        pauseAfterMs?: number;
-        rationale?: string;
-      }>;
-    }>(apiRes.rawText);
-
-    if (!parsed || !Array.isArray(parsed.updates) || parsed.updates.length === 0) {
-      return buildFallbackSequenceDoctor({
-        selectedBlocks,
-        speakers,
-        language,
-        direction,
-        dialect,
-        dubrovnikRegister,
-      });
-    }
-
-    const updateById = new Map(
-      parsed.updates
-        .filter((u) => u && typeof u.blockId === 'string')
-        .map((u) => [u.blockId!, u])
-    );
-
-    const diffs: SequenceDoctorBlockDiff[] = selectedBlocks.map((blk, idx) => {
-      const spk = speakers.find((s) => s.id === blk.speakerId);
-      const upd = updateById.get(blk.id) ?? parsed.updates![idx];
-      return {
-        blockId: blk.id,
-        blockOrder: blk.order,
-        speakerName: spk?.name ?? blk.type.toUpperCase(),
-        beforeText: blk.text,
-        afterText: (upd?.text || blk.text).trim(),
-        beforeDirectorNotes: blk.directorNotes,
-        afterDirectorNotes: (upd?.directorNotes ?? blk.directorNotes ?? '').trim(),
-        beforePauseMs: blk.pauseAfterMs,
-        afterPauseMs:
-          typeof upd?.pauseAfterMs === 'number'
-            ? Math.max(80, Math.min(2500, Math.round(upd.pauseAfterMs)))
-            : blk.pauseAfterMs,
-        rationale: upd?.rationale?.trim() || '',
-      };
-    });
-
     return {
-      arcSummary:
-        parsed.arcSummary?.trim() ||
-        `Reworked ${selectedBlocks.length}-block sequence (${direction.tone} / ${direction.dynamic}).`,
-      emotionalTrajectory: parsed.emotionalTrajectory?.trim() || '',
-      direction,
-      diffs,
+      ...buildFallbackSequenceDoctor({
+        selectedBlocks: [],
+        speakers,
+        language,
+        direction,
+        dialect,
+        dubrovnikRegister,
+      }),
+      chunksProcessed: 0,
+      executionSource: 'local_fallback',
     };
-  } catch (err) {
-    if (abortSignal?.aborted || (err as Error)?.name === 'AbortError') {
-      throw err;
-    }
-    return buildFallbackSequenceDoctor({
-      selectedBlocks,
-      speakers,
-      language,
-      direction,
-      dialect,
-      dubrovnikRegister,
-    });
   }
+
+  // Synthesize minimal project view when caller didn't pass full `project`
+  const effectiveProject: Project =
+    project ??
+    ({
+      id: 'proj_seq_doctor',
+      title: episodeTitle ?? 'Episode',
+      description: '',
+      defaultLanguage: language,
+      dialect: dialect ?? 'standard',
+      dubrovnikRegister: dubrovnikRegister ?? 'contemporary',
+      speakers,
+      blocks: allBlocks ?? [...beforeNeighbors, ...selectedBlocks, ...afterNeighbors],
+      audioConfig: {
+        sampleRate: 48000,
+        bitDepth: 24,
+        dither: 'tpdf',
+        targetLufs: -16,
+        truePeakLimitDb: -1,
+      },
+      aiSettings: {
+        textModel: modelId,
+        ttsModel: 'gemini-2.5-flash-preview-tts',
+        enableSearchGrounding: false,
+        temperature: 0.65,
+        audioOutputFormat: 'pcm_24khz',
+      },
+      metadata: { genre: episodeGenre ?? 'Audio Drama' },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    } as Project);
+
+  const hasKey = Boolean(apiKey && apiKey.trim().length >= 10 && fetchImpl);
+  const trajectories: string[] = [];
+  const arcSummaries: string[] = [];
+
+  const pipelineRes = await runSplitAndFuseBlockPipeline<SequenceDoctorBlockDiff>({
+    taskLabel: 'Script Doctor',
+    project: effectiveProject,
+    targetBlocks: selectedBlocks,
+    blackboard,
+    onProgress,
+    abortSignal,
+    executeChunk: async ({ chunk, carryForward, liveBeforeOverlap }) => {
+      const effectiveBefore =
+        chunk.index === 0 && beforeNeighbors.length > 0
+          ? beforeNeighbors
+          : liveBeforeOverlap;
+      const effectiveAfter =
+        chunk.index === chunk.totalChunks - 1 && afterNeighbors.length > 0
+          ? afterNeighbors
+          : chunk.afterOverlap;
+
+      const buildLocalChunk = (reason?: string) => {
+        const fb = buildFallbackSequenceDoctor({
+          selectedBlocks: chunk.targetBlocks,
+          speakers,
+          language,
+          direction,
+          dialect,
+          dubrovnikRegister,
+        });
+        arcSummaries.push(fb.arcSummary);
+        trajectories.push(fb.emotionalTrajectory);
+        return {
+          items: fb.diffs,
+          executionSource: 'local_fallback' as const,
+          fallbackReason: reason,
+          emotionalSummary: fb.emotionalTrajectory,
+          verificationEntries: fb.diffs.map((d) => ({
+            blockId: d.blockId,
+            speakerId: chunk.targetBlocks.find((b) => b.id === d.blockId)?.speakerId,
+            text: d.afterText,
+            directorNotes: d.afterDirectorNotes,
+          })),
+        };
+      };
+
+      if (!hasKey) {
+        return buildLocalChunk('No Gemini API key configured');
+      }
+
+      const fmt = (b: ScriptBlock) => {
+        const spk = speakers.find((s) => s.id === b.speakerId)?.name ?? b.type.toUpperCase();
+        return `#${b.order + 1} (id:${b.id}) [${b.type}] ${spk} (${b.directorNotes || 'neutral'}, pause:${b.pauseAfterMs ?? 400}ms): "${b.text}"`;
+      };
+
+      const craftKernel = buildUnifiedCraftKernel({
+        language,
+        dialect,
+        dubrovnikRegister,
+        narrativeTree: blackboard?.narrativeTree,
+        speakers,
+        focusedSpeakerIds: Array.from(
+          new Set(
+            chunk.targetBlocks
+              .map((b) => b.speakerId)
+              .filter((id): id is string => Boolean(id))
+          )
+        ),
+        includeVoiceDna: true,
+      });
+
+      const prompt = [
+        `You are an elite Audio Drama Script Doctor and Dialogue Director reworking a CONNECTED SEQUENCE of ${chunk.targetBlocks.length} blocks (chunk ${chunk.index + 1}/${chunk.totalChunks}) as ONE unified conversational dynamic.`,
+        episodeTitle ? `Episode: "${episodeTitle}" (${episodeGenre ?? 'Audio Drama'})` : '',
+        describeDoctorDirection(direction, language),
+        craftKernel,
+        formatCarryForwardStateForPrompt(carryForward, chunk.index, chunk.totalChunks),
+        `CRITICAL CRAFT RULES:`,
+        `- Treat the selected blocks as a SINGLE breathing conversation, NEVER as isolated lines.`,
+        `- Pass emotional momentum from block N to block N+1: speakers must react to the previous speaker's exact tone, subtext, or closing beat.`,
+        `- Bridge cleanly FROM the BEFORE NEIGHBORS into the first selected block, and hand off smoothly FROM the last selected block into the AFTER NEIGHBORS.`,
+        `- Tune "pauseAfterMs" dynamically (90-180ms for interruptions/rapid banter, 300-450ms normal, 650-1100ms heavy emotional beat).`,
+        `- Update "directorNotes" so the vocal acting arc evolves organically across the exchange.`,
+        effectiveBefore.length > 0
+          ? `BEFORE NEIGHBORS (do NOT rewrite, use for emotional lead-in):\n${effectiveBefore.map(fmt).join('\n')}`
+          : '',
+        `SELECTED SEQUENCE TO REWRITE AS ONE ARC (${chunk.targetBlocks.length} blocks):\n${chunk.targetBlocks.map(fmt).join('\n')}`,
+        effectiveAfter.length > 0
+          ? `AFTER NEIGHBORS (do NOT rewrite, bridge smoothly toward these):\n${effectiveAfter.map(fmt).join('\n')}`
+          : '',
+        researchNotes.length > 0
+          ? `GENERALIZED RESEARCH CONTEXT:\n${researchNotes.slice(0, 2).map((r) => `- ${r.query}: ${r.objectiveSummary || r.personaResponse}`).join('\n')}`
+          : '',
+        customInstruction?.trim() ? `USER DIRECTION: "${customInstruction.trim()}"` : '',
+        `Language: ${language === 'hr' ? 'Croatian (hr)' : 'English (en)'}`,
+        `Return ONLY valid JSON:`,
+        `{`,
+        `  "arcSummary": "1-sentence summary of the rewritten conversational flow",`,
+        `  "emotionalTrajectory": "e.g. guarded hesitation -> sharp confrontation -> hushed realization",`,
+        `  "updates": [ { "blockId": "...", "text": "...", "directorNotes": "...", "pauseAfterMs": 320, "rationale": "..." } ]`,
+        `}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      try {
+        const apiRes = await callGeminiGenerateContent({
+          modelId,
+          apiKey,
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature:
+              direction.intensity === 'bold'
+                ? 0.8
+                : direction.intensity === 'subtle'
+                  ? 0.4
+                  : 0.65,
+            responseMimeType: 'application/json',
+          },
+          fetchImpl,
+          abortSignal,
+        });
+
+        if (!apiRes.ok || !apiRes.rawText) {
+          return buildLocalChunk(
+            apiRes.errorMessage || `Gemini API failed (${apiRes.errorCode})`
+          );
+        }
+
+        const parsed = extractJsonFromGeminiText<{
+          arcSummary?: string;
+          emotionalTrajectory?: string;
+          updates?: Array<{
+            blockId?: string;
+            text?: string;
+            directorNotes?: string;
+            pauseAfterMs?: number;
+            rationale?: string;
+          }>;
+        }>(apiRes.rawText);
+
+        if (!parsed || !Array.isArray(parsed.updates) || parsed.updates.length === 0) {
+          return buildLocalChunk('Invalid sequence doctor JSON response');
+        }
+
+        const updateById = new Map(
+          parsed.updates
+            .filter((u) => u && typeof u.blockId === 'string')
+            .map((u) => [u.blockId!, u])
+        );
+
+        const diffs: SequenceDoctorBlockDiff[] = chunk.targetBlocks.map((blk, idx) => {
+          const spk = speakers.find((s) => s.id === blk.speakerId);
+          const upd = updateById.get(blk.id) ?? parsed.updates![idx];
+          return {
+            blockId: blk.id,
+            blockOrder: blk.order,
+            speakerName: spk?.name ?? blk.type.toUpperCase(),
+            beforeText: blk.text,
+            afterText: (upd?.text || blk.text).trim(),
+            beforeDirectorNotes: blk.directorNotes,
+            afterDirectorNotes: (upd?.directorNotes ?? blk.directorNotes ?? '').trim(),
+            beforePauseMs: blk.pauseAfterMs,
+            afterPauseMs:
+              typeof upd?.pauseAfterMs === 'number'
+                ? Math.max(80, Math.min(2500, Math.round(upd.pauseAfterMs)))
+                : blk.pauseAfterMs,
+            rationale: upd?.rationale?.trim() || '',
+          };
+        });
+
+        if (parsed.arcSummary?.trim()) arcSummaries.push(parsed.arcSummary.trim());
+        if (parsed.emotionalTrajectory?.trim()) {
+          trajectories.push(parsed.emotionalTrajectory.trim());
+        }
+
+        return {
+          items: diffs,
+          executionSource: 'gemini_live' as const,
+          modelUsed: modelId,
+          tokenUsage: apiRes.usage,
+          emotionalSummary: parsed.emotionalTrajectory?.trim() || parsed.arcSummary?.trim(),
+          verificationEntries: diffs.map((d) => ({
+            blockId: d.blockId,
+            speakerId: chunk.targetBlocks.find((b) => b.id === d.blockId)?.speakerId,
+            text: d.afterText,
+            directorNotes: d.afterDirectorNotes,
+          })),
+        };
+      } catch (err) {
+        if (abortSignal?.aborted || (err as Error)?.name === 'AbortError') {
+          throw err;
+        }
+        return buildLocalChunk((err as Error)?.message || 'Sequence doctor error');
+      }
+    },
+  });
+
+  const combinedArcSummary =
+    arcSummaries.length === 1
+      ? arcSummaries[0]
+      : arcSummaries.length > 1
+        ? `${arcSummaries[0]} (${pipelineRes.chunksProcessed} fused chunks across ${pipelineRes.items.length} blocks)`
+        : `Reworked ${selectedBlocks.length}-block sequence (${direction.tone} / ${direction.dynamic}).`;
+
+  return {
+    arcSummary: combinedArcSummary,
+    emotionalTrajectory: trajectories.filter(Boolean).join(' → '),
+    direction,
+    diffs: pipelineRes.items,
+    chunksProcessed: pipelineRes.chunksProcessed,
+    executionSource: pipelineRes.executionSource,
+    modelUsed: pipelineRes.modelUsed,
+    fallbackReason: pipelineRes.fallbackReason,
+    tokenUsage: pipelineRes.tokenUsage,
+  };
 }
 

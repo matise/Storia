@@ -935,6 +935,31 @@ export const ScriptWorkbench: React.FC = () => {
 
             <button
               type="button"
+              data-testid="multi-select-audit-skill-btn"
+              onClick={() => {
+                const chosen = project.blocks.filter((b) =>
+                  selectedBlockIds.includes(b.id)
+                );
+                setActiveCompartment('dialogue_doctor');
+                if (chosen.length > 0) {
+                  addContextBlockToActiveChat(
+                    createBlocksContextBlock(chosen, { pinned: true })
+                  );
+                }
+                stagePromptText(
+                  project.defaultLanguage === 'hr'
+                    ? '/audit Provjeri ritam, kontinuitet i glasove likova'
+                    : '/audit Check pacing, voice consistency & continuity',
+                  'replace'
+                );
+              }}
+              className="px-2 py-0.5 rounded bg-cyan-950/80 hover:bg-cyan-900 border border-cyan-700/60 text-cyan-200 text-[11px] font-medium cursor-pointer"
+            >
+              /audit
+            </button>
+
+            <button
+              type="button"
               data-testid="multi-select-toggle-collapse-btn"
               onClick={() => {
                 const chosen = project.blocks.filter((b) =>

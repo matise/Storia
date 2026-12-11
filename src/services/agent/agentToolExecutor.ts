@@ -610,6 +610,282 @@ export function executeStudioToolActions(
           break;
         }
 
+        case 'merge_blocks': {
+          const rawIds = Array.isArray(payload.blockIds)
+            ? (payload.blockIds as string[])
+            : [];
+          const blocksToMerge = rawIds
+            .map((id) => getStore().project.blocks.find((b) => b.id === id))
+            .filter((b): b is ScriptBlock => Boolean(b))
+            .sort((a, b) => a.order - b.order);
+          if (blocksToMerge.length < 2) break;
+
+          const primary = blocksToMerge[0];
+          const separator =
+            typeof payload.separator === 'string' ? payload.separator : ' ';
+          const mergedText =
+            typeof payload.text === 'string' && payload.text.trim()
+              ? payload.text.trim()
+              : blocksToMerge.map((b) => b.text.trim()).filter(Boolean).join(separator);
+          const mergedNotes =
+            typeof payload.directorNotes === 'string'
+              ? payload.directorNotes.trim()
+              : primary.directorNotes;
+          const trailingPause = blocksToMerge[blocksToMerge.length - 1].pauseAfterMs;
+
+          getStore().updateBlock(primary.id, {
+            text: mergedText,
+            directorNotes: mergedNotes,
+            pauseAfterMs: trailingPause,
+          });
+          for (const extra of blocksToMerge.slice(1)) {
+            if (getStore().project.blocks.length > 1) {
+              getStore().deleteBlock(extra.id);
+            }
+          }
+          executed.push({
+            ...action,
+            targetBlockId: primary.id,
+            applied: true,
+          });
+          break;
+        }
+
+        case 'reorder_blocks': {
+          const orderedIds = Array.isArray(payload.blockIds)
+            ? (payload.blockIds as string[])
+            : [];
+          if (orderedIds.length < 2) break;
+          // Move each target block into its requested relative sequence cleanly via store reorder
+          for (let targetIdx = 0; targetIdx < orderedIds.length; targetIdx++) {
+            const bid = orderedIds[targetIdx];
+            const curBlocks = getStore().project.blocks;
+            const curIdx = curBlocks.findIndex((b) => b.id === bid);
+            if (curIdx < 0 || curIdx === targetIdx) continue;
+            if (typeof getStore().reorderBlocks === 'function') {
+              getStore().reorderBlocks(curIdx, targetIdx);
+            } else {
+              const dir = curIdx > targetIdx ? 'up' : 'down';
+              const steps = Math.abs(curIdx - targetIdx);
+              for (let s = 0; s < steps; s++) {
+                getStore().moveBlockRelative(bid, dir);
+              }
+            }
+          }
+          executed.push({ ...action, applied: true });
+          break;
+        }
+
+        case 'assign_speaker_to_blocks': {
+          const spk = resolveSpeakerFromReference(
+            project.speakers,
+            action.targetSpeakerId ||
+              (payload.speakerId as string | undefined) ||
+              (payload.speakerName as string | undefined)
+          );
+          const ids = Array.isArray(payload.blockIds)
+            ? (payload.blockIds as string[])
+            : [];
+          if (!spk || ids.length === 0) break;
+          for (const id of ids) {
+            const blk = getStore().project.blocks.find((b) => b.id === id);
+            if (blk && (blk.type === 'dialogue' || blk.type === 'narration')) {
+              getStore().updateBlock(blk.id, { speakerId: spk.id });
+            }
+          }
+          executed.push({
+            ...action,
+            targetSpeakerId: spk.id,
+            applied: true,
+          });
+          break;
+        }
+
+        case 'update_sfx_block': {
+          const target = resolveTargetBlock(
+            project.blocks,
+            selectedBlockId,
+            action.targetBlockId || (payload.blockId as string | undefined),
+            typeof payload.blockNumber === 'number' ? payload.blockNumber : undefined
+          );
+          if (!target) break;
+          const patch: Partial<ScriptBlock> = { type: 'sound_effect' };
+          if (typeof payload.text === 'string' && payload.text.trim()) {
+            patch.text = payload.text.trim();
+          }
+          if (typeof payload.sfxPrompt === 'string') {
+            patch.sfxPrompt = payload.sfxPrompt.trim();
+          }
+          if (typeof payload.sfxNegativePrompt === 'string') {
+            patch.sfxNegativePrompt = payload.sfxNegativePrompt.trim();
+          }
+          if (typeof payload.sfxCategory === 'string') {
+            patch.sfxCategory = payload.sfxCategory as ScriptBlock['sfxCategory'];
+          }
+          if (typeof payload.sfxDurationSec === 'number') {
+            patch.sfxDurationSec = Math.max(0.5, Math.min(20, payload.sfxDurationSec));
+          }
+          if (typeof payload.sfxIntensity === 'number') {
+            patch.sfxIntensity = Math.max(0.1, Math.min(1.0, payload.sfxIntensity));
+          }
+          if (typeof payload.directorNotes === 'string') {
+            patch.directorNotes = payload.directorNotes.trim();
+          }
+          if (typeof payload.pauseAfterMs === 'number') {
+            patch.pauseAfterMs = Math.max(50, Math.min(5000, Math.round(payload.pauseAfterMs)));
+          }
+          state.updateBlock(target.id, patch);
+          executed.push({
+            ...action,
+            targetBlockId: target.id,
+            applied: true,
+          });
+          break;
+        }
+
+        case 'apply_scene_pacing': {
+          const updates = Array.isArray(payload.updates)
+            ? (payload.updates as Array<{
+                blockId?: string;
+                blockNumber?: number;
+                pauseAfterMs?: number;
+                directorNotes?: string;
+              }>)
+            : [];
+          for (const u of updates) {
+            const blk = resolveTargetBlock(
+              getStore().project.blocks,
+              selectedBlockId,
+              u.blockId,
+              u.blockNumber
+            );
+            if (!blk) continue;
+            const patch: Partial<ScriptBlock> = {};
+            if (typeof u.pauseAfterMs === 'number') {
+              patch.pauseAfterMs = Math.max(80, Math.min(3000, Math.round(u.pauseAfterMs)));
+            }
+            if (typeof u.directorNotes === 'string' && u.directorNotes.trim()) {
+              patch.directorNotes = u.directorNotes.trim();
+            }
+            if (Object.keys(patch).length > 0) {
+              getStore().updateBlock(blk.id, patch);
+            }
+          }
+          executed.push({ ...action, applied: true });
+          break;
+        }
+
+        case 'reconcile_cast': {
+          const members = Array.isArray(payload.members)
+            ? (payload.members as Array<Record<string, unknown>>)
+            : [];
+          for (const m of members) {
+            const name = typeof m.name === 'string' ? m.name.trim() : '';
+            if (!name) continue;
+            const existing =
+              (typeof m.matchedExistingSpeakerId === 'string'
+                ? getStore().project.speakers.find(
+                    (s) => s.id === m.matchedExistingSpeakerId
+                  )
+                : undefined) ??
+              getStore().project.speakers.find(
+                (s) => s.name.toLowerCase() === name.toLowerCase()
+              );
+
+            if (existing) {
+              const updated: Speaker = JSON.parse(JSON.stringify(existing)) as Speaker;
+              if (typeof m.personaPrompt === 'string' && m.personaPrompt.trim()) {
+                updated.personaPrompt = m.personaPrompt.trim();
+              }
+              if (typeof m.actingNotes === 'string' && m.actingNotes.trim()) {
+                updated.actingNotes = m.actingNotes.trim();
+              }
+              if (typeof m.baseVoice === 'string' && m.baseVoice.trim()) {
+                updated.voice.baseVoice = normalizeGeminiVoiceName(
+                  m.baseVoice,
+                  updated.gender
+                );
+              }
+              if (typeof m.stylePrompt === 'string' && m.stylePrompt.trim()) {
+                updated.voice.stylePrompt = m.stylePrompt.trim();
+              }
+              if (typeof m.speakingRate === 'number') {
+                updated.voice.speakingRate = Math.max(0.5, Math.min(2.0, m.speakingRate));
+              }
+              if (typeof m.pitchAdjustment === 'number') {
+                updated.voice.pitchAdjustment = Math.max(
+                  -10,
+                  Math.min(10, Math.round(m.pitchAdjustment))
+                );
+              }
+              getStore().updateSpeaker(updated);
+            } else {
+              const validGender =
+                m.gender === 'female' ||
+                m.gender === 'male' ||
+                m.gender === 'non-binary' ||
+                m.gender === 'neutral' ||
+                m.gender === 'other'
+                  ? m.gender
+                  : 'neutral';
+              const created = getStore().addSpeaker({
+                name,
+                gender: validGender,
+                age: typeof m.age === 'string' ? m.age : '30s',
+                personaPrompt:
+                  typeof m.personaPrompt === 'string' ? m.personaPrompt : undefined,
+                actingNotes:
+                  typeof m.actingNotes === 'string' ? m.actingNotes : undefined,
+              });
+              if (
+                typeof m.baseVoice === 'string' ||
+                typeof m.stylePrompt === 'string' ||
+                typeof m.speakingRate === 'number' ||
+                typeof m.pitchAdjustment === 'number'
+              ) {
+                const enriched: Speaker = JSON.parse(JSON.stringify(created)) as Speaker;
+                if (typeof m.baseVoice === 'string' && m.baseVoice.trim()) {
+                  enriched.voice.baseVoice = normalizeGeminiVoiceName(
+                    m.baseVoice,
+                    enriched.gender
+                  );
+                }
+                if (typeof m.stylePrompt === 'string' && m.stylePrompt.trim()) {
+                  enriched.voice.stylePrompt = m.stylePrompt.trim();
+                }
+                if (typeof m.speakingRate === 'number') {
+                  enriched.voice.speakingRate = Math.max(0.5, Math.min(2.0, m.speakingRate));
+                }
+                if (typeof m.pitchAdjustment === 'number') {
+                  enriched.voice.pitchAdjustment = Math.max(
+                    -10,
+                    Math.min(10, Math.round(m.pitchAdjustment))
+                  );
+                }
+                if (
+                  enriched.voice.acoustics.biquadEq &&
+                  (typeof m.lowShelfGainDb === 'number' ||
+                    typeof m.midPeakGainDb === 'number' ||
+                    typeof m.highShelfGainDb === 'number')
+                ) {
+                  if (typeof m.lowShelfGainDb === 'number') {
+                    enriched.voice.acoustics.biquadEq.lowShelfGainDb = m.lowShelfGainDb;
+                  }
+                  if (typeof m.midPeakGainDb === 'number') {
+                    enriched.voice.acoustics.biquadEq.midPeakGainDb = m.midPeakGainDb;
+                  }
+                  if (typeof m.highShelfGainDb === 'number') {
+                    enriched.voice.acoustics.biquadEq.highShelfGainDb = m.highShelfGainDb;
+                  }
+                }
+                getStore().updateSpeaker(enriched);
+              }
+            }
+          }
+          executed.push({ ...action, applied: true });
+          break;
+        }
+
         case 'invoke_skill': {
           const skillId = payload.skillId as AgentSkillId | undefined;
           const skill = skillId ? getSkillById(skillId) : undefined;

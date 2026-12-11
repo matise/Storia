@@ -13,9 +13,13 @@ import {
 import { transformToDubrovnikDialect } from '../../core/dubrovnik/dubrovnikPhonetics';
 import {
   buildDubrovnikAgentInstructions,
-  buildGeminiEndpoint,
 } from './dubrovnikAgentInstructions';
+import {
+  callGeminiGenerateContent,
+  extractJsonFromGeminiText,
+} from '../geminiClient';
 import { formatRecentChatHistoryForPrompt } from './agentContextBuilder';
+import { buildWorkingLanguageResonance } from './languageCraftEngine';
 
 export function buildFallbackStoryDirections(
   speaker: Speaker,
@@ -306,13 +310,19 @@ export async function runPersonaResearch(options: {
     return fallback;
   }
 
-  const systemInstruction = buildPersonaResearchSystemPrompt(
-    speaker,
-    language,
-    dialect,
-    dubrovnikRegister
-  );
-  const endpoint = buildGeminiEndpoint(modelId, apiKey);
+  const systemInstruction = [
+    buildPersonaResearchSystemPrompt(
+      speaker,
+      language,
+      dialect,
+      dubrovnikRegister
+    ),
+    buildWorkingLanguageResonance({
+      language,
+      dialect,
+      dubrovnikRegister,
+    }),
+  ].join('\n\n');
 
   const recentChat = formatRecentChatHistoryForPrompt(
     chatHistory,
@@ -333,43 +343,34 @@ export async function runPersonaResearch(options: {
     language === 'hr'
       ? `Istraži i odgovori u ulozi lika (${speaker.name}) na pitanje: ${trimmedQuery}${
           contextAugmentation ? `\n\nKontekst scene:\n${contextAugmentation}` : ''
-        }`
+        }\n\nVrati JSON objekt (bez dodatnog teksta izvan JSON-a):\n{ "personaResponse": "2-4 rečenice u 1. licu strogo iz glasa lika", "objectiveSummary": "sažete provjerene činjenice u 1-2 rečenice", "storyDirections": [ { "title": "...", "pitch": "...", "emotionalShift": "...", "suggestedPromptForCoWriter": "/cowrite ..." } ] }`
       : `Research and answer strictly in-character (${speaker.name}) to the question: ${trimmedQuery}${
           contextAugmentation ? `\n\nScene Context:\n${contextAugmentation}` : ''
-        }`;
-
-  const requestBody: Record<string, unknown> = {
-    systemInstruction: {
-      parts: [{ text: systemInstruction }],
-    },
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          {
-            text: userPromptText,
-          },
-        ],
-      },
-    ],
-    generationConfig: {
-      temperature: 0.45,
-    },
-  };
-
-  if (enableSearchGrounding) {
-    requestBody.tools = [{ google_search: {} }];
-  }
+        }\n\nReturn a JSON object (no prose outside JSON):\n{ "personaResponse": "2-4 sentences strictly in first-person character voice", "objectiveSummary": "1-2 sentences of objective verified facts", "storyDirections": [ { "title": "...", "pitch": "...", "emotionalShift": "...", "suggestedPromptForCoWriter": "/cowrite ..." } ] }`;
 
   try {
-    const response = await fetchImpl(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: abortSignal,
-      body: JSON.stringify(requestBody),
+    const apiRes = await callGeminiGenerateContent({
+      modelId,
+      apiKey,
+      systemInstruction: {
+        parts: [{ text: systemInstruction }],
+      },
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: userPromptText }],
+        },
+      ],
+      generationConfig: {
+        temperature: 0.45,
+        ...(enableSearchGrounding ? {} : { responseMimeType: 'application/json' }),
+      },
+      tools: enableSearchGrounding ? [{ google_search: {} }] : undefined,
+      fetchImpl,
+      abortSignal,
     });
 
-    if (!response.ok) {
+    if (!apiRes.ok || !apiRes.rawText) {
       return buildFallbackPersonaResearch(
         speaker,
         trimmedQuery,
@@ -379,40 +380,49 @@ export async function runPersonaResearch(options: {
       );
     }
 
-    const data = await response.json();
-    const rawText: string | undefined =
-      data?.candidates?.[0]?.content?.parts
-        ?.map((p: { text?: string }) => p.text ?? '')
-        .join('')
-        .trim() || undefined;
+    const parsed = extractJsonFromGeminiText<{
+      personaResponse?: string;
+      objectiveSummary?: string;
+      storyDirections?: Array<{
+        title?: string;
+        pitch?: string;
+        emotionalShift?: string;
+        suggestedPromptForCoWriter?: string;
+      }>;
+    }>(apiRes.rawText);
 
-    if (!rawText) {
-      return buildFallbackPersonaResearch(
-        speaker,
-        trimmedQuery,
-        language,
-        modelId,
-        contextOptions
-      );
-    }
+    const personaResponse = parsed?.personaResponse?.trim() || apiRes.rawText.trim();
+    const objectiveSummary =
+      parsed?.objectiveSummary?.trim() ||
+      (language === 'hr'
+        ? `Istraživanje za "${trimmedQuery}" iz perspektive lika ${speaker.name}.`
+        : `Research findings for "${trimmedQuery}" grounded in ${speaker.name}'s perspective.`);
 
-    const extractedSources = extractGroundingSources(data);
-    const fallbackRecord = buildFallbackPersonaResearch(
-      speaker,
-      trimmedQuery,
-      language,
-      modelId,
-      contextOptions
-    );
+    const hydratedDirections: StoryDirectionSuggestion[] =
+      Array.isArray(parsed?.storyDirections) && parsed.storyDirections.length > 0
+        ? parsed.storyDirections
+            .filter((d) => d && (d.title || d.pitch))
+            .slice(0, 3)
+            .map((d, idx) => ({
+              id: `dir_live_${Date.now()}_${idx}`,
+              title: d.title?.trim() || `Direction ${idx + 1}`,
+              pitch: d.pitch?.trim() || '',
+              emotionalShift: d.emotionalShift?.trim() || 'Tension shift',
+              suggestedPromptForCoWriter:
+                d.suggestedPromptForCoWriter?.trim() ||
+                `/cowrite ${speaker.name}: ${d.pitch?.trim() || trimmedQuery}`,
+            }))
+        : buildFallbackStoryDirections(speaker, trimmedQuery, language);
 
     return {
       id: `res_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       speakerId: speaker.id,
       query: trimmedQuery,
-      personaResponse: rawText,
-      objectiveSummary: fallbackRecord.objectiveSummary,
-      storyDirections: fallbackRecord.storyDirections,
-      sources: extractedSources.length > 0 ? extractedSources : fallbackRecord.sources,
+      personaResponse,
+      objectiveSummary,
+      storyDirections: hydratedDirections,
+      // Never inject fake museum links on a live grounded response!
+      sources: apiRes.sources,
       modelUsed: modelId,
       timestamp: Date.now(),
     };

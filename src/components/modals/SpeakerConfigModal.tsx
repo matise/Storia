@@ -207,6 +207,8 @@ export const SpeakerConfigModal: React.FC = () => {
       const design = await designSpeakerProfileWithAi({
         prompt: effectivePrompt,
         speaker: draft,
+        project,
+        siblingSpeakers: project.speakers,
         language: project.defaultLanguage,
         dialect: project.dialect,
         dubrovnikRegister: project.dubrovnikRegister,

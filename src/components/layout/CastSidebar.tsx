@@ -111,6 +111,7 @@ export const CastSidebar: React.FC<CastSidebarProps> = ({ width = 280 }) => {
       const attachments = await processUploadedFiles(fileList);
       const result = await extractCastFromDocumentWithAi({
         attachments,
+        existingSpeakers: project.speakers,
         language: project.defaultLanguage,
         dialect: project.dialect,
         dubrovnikRegister: project.dubrovnikRegister,

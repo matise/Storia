@@ -14,13 +14,17 @@ import {
 import {
   AgentCompartmentId,
   AgentOperationCard,
+  AgentPipelineProgress,
+  AgentRunBlackboard,
   AgentTurnMessage,
+  BilingualSequenceResult,
   CoWriterEnergyPreset,
   DirectorPlanStep,
   DoctorDirectionConfig,
   DoctorDynamicPreset,
   DoctorIntensity,
   DoctorTonePreset,
+  DocumentAnalysisCardData,
   SequenceDoctorResult,
 } from '../../types/agent';
 import {
@@ -43,9 +47,10 @@ import { createLogger } from '../../core/logging';
 const log = createLogger('ui:agent');
 import {
   adaptBlockBilingually,
+  adaptDialogueSequence,
   buildAgentContextEnvelope,
   buildStudioContextSnapshot,
-  castMemberToSpeaker,
+  createAgentRunBlackboard,
   createAttachmentContextBlock,
   createResearchNoteContextBlock,
   DEFAULT_DOCTOR_DIRECTION,
@@ -110,11 +115,12 @@ export const AgentDock: React.FC<AgentDockProps> = ({ width = 360 }) => {
   const clearStagedPrompt = useStoriaStore((s) => s.clearStagedPrompt);
   const activeTasks = useStoriaStore((s) => s.activeTasks);
   const startAgentTask = useStoriaStore((s) => s.startAgentTask);
+  const updateAgentTask = useStoriaStore((s) => s.updateAgentTask);
   const finishAgentTask = useStoriaStore((s) => s.finishAgentTask);
+  const selectBlock = useStoriaStore((s) => s.selectBlock);
 
   const addBlock = useStoriaStore((s) => s.addBlock);
   const updateBlock = useStoriaStore((s) => s.updateBlock);
-  const addSpeaker = useStoriaStore((s) => s.addSpeaker);
   const updateSpeaker = useStoriaStore((s) => s.updateSpeaker);
   const setGeminiTextModel = useStoriaStore((s) => s.setGeminiTextModel);
   const setEnableSearchGrounding = useStoriaStore((s) => s.setEnableSearchGrounding);
@@ -341,6 +347,18 @@ export const AgentDock: React.FC<AgentDockProps> = ({ width = 360 }) => {
             ? `Block #${activeBlock.order + 1} + neighbors`
             : project.title,
     });
+    const makeProgressUpdater = (tid: string) => (progress: AgentPipelineProgress) => {
+      updateAgentTask(tid, {
+        label: progress.label,
+        phase: progress.phase,
+        phaseDetail: progress.detail,
+        chunkIndex: progress.chunkIndex,
+        totalChunks: progress.totalChunks,
+        stepIndex: progress.stepIndex,
+        totalSteps: progress.totalSteps,
+      });
+    };
+
     try {
       const result = await runUnifiedAgentTurn({
         userMessage: textToSend,
@@ -356,6 +374,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({ width = 360 }) => {
         apiKey: getApiKey(),
         modelId: project.aiSettings.textModel,
         abortSignal: ctrl.signal,
+        onProgress: makeProgressUpdater(taskId),
       });
 
       if (ctrl.signal.aborted) {
@@ -382,6 +401,7 @@ export const AgentDock: React.FC<AgentDockProps> = ({ width = 360 }) => {
         executionSource: result.executionSource,
         modelUsed: result.modelUsed,
         fallbackReason: result.fallbackReason,
+        pipelineTrace: result.pipelineTrace,
         tokenUsage: result.tokenUsage,
       };
       addTurnMessage(activeConversation.id, assistantMsg);
@@ -500,6 +520,8 @@ export const AgentDock: React.FC<AgentDockProps> = ({ width = 360 }) => {
       if (multiSelected.length > 1) {
         const seqResult = await doctorDialogueSequence({
           selectedBlocks: multiSelected,
+          allBlocks: project.blocks,
+          project,
           beforeNeighbors: contextEnvelope?.beforeNeighbors,
           afterNeighbors: contextEnvelope?.afterNeighbors,
           speakers: project.speakers,
@@ -512,6 +534,14 @@ export const AgentDock: React.FC<AgentDockProps> = ({ width = 360 }) => {
           dubrovnikRegister: project.dubrovnikRegister,
           apiKey: getApiKey(),
           modelId: project.aiSettings.textModel,
+          onProgress: (p) =>
+            updateAgentTask(taskId, {
+              label: p.label,
+              phase: p.phase,
+              phaseDetail: p.detail,
+              chunkIndex: p.chunkIndex,
+              totalChunks: p.totalChunks,
+            }),
         });
         addTurnMessage(activeConversation.id, {
           id: `msg_seq_${Date.now()}`,
@@ -520,6 +550,10 @@ export const AgentDock: React.FC<AgentDockProps> = ({ width = 360 }) => {
           content: seqResult.arcSummary,
           timestamp: Date.now(),
           invokedSkills: ['script_doctor'],
+          executionSource: seqResult.executionSource,
+          modelUsed: seqResult.modelUsed,
+          fallbackReason: seqResult.fallbackReason,
+          tokenUsage: seqResult.tokenUsage,
           operationCards: [
             {
               id: `card_seq_${Date.now()}`,
@@ -587,38 +621,98 @@ export const AgentDock: React.FC<AgentDockProps> = ({ width = 360 }) => {
       activeConversation.targetAdaptationLang ??
       (project.defaultLanguage === 'hr' ? 'en' : 'hr');
     const sourceLang: SupportedLanguage = targetLang === 'en' ? 'hr' : 'en';
+    const multiSelected =
+      selectedBlockIds.length > 1
+        ? project.blocks.filter((b) => selectedBlockIds.includes(b.id))
+        : [];
     setIsRunning(true);
+    const taskId = startAgentTask({
+      conversationId: activeConversation.id,
+      compartmentId: activeCompartmentId,
+      skillId: 'bilingual_adapter',
+      label:
+        multiSelected.length > 1
+          ? `Adapter • ${sourceLang.toUpperCase()}→${targetLang.toUpperCase()} (${multiSelected.length} blocks)`
+          : `Adapter • #${activeBlock.order + 1} (${sourceLang.toUpperCase()}→${targetLang.toUpperCase()})`,
+      targetSummary: `${multiSelected.length > 1 ? `${multiSelected.length} blocks` : `Block #${activeBlock.order + 1}`}`,
+    });
     try {
-      const bilingualResult = await adaptBlockBilingually({
-        block: activeBlock,
-        speaker: activeBlockSpeaker,
-        sourceLang,
-        targetLang,
-        selectedText: selectedTextRange?.selectedText,
-        precedingBlocks: studioSnapshot.beforeActiveBlocks,
-        dialect: project.dialect,
-        dubrovnikRegister: project.dubrovnikRegister,
-        apiKey: getApiKey(),
-        modelId: project.aiSettings.textModel,
-      });
-      addTurnMessage(activeConversation.id, {
-        id: `msg_adp_${Date.now()}`,
-        role: 'assistant',
-        compartmentId: activeCompartmentId,
-        content: `${sourceLang.toUpperCase()} → ${targetLang.toUpperCase()} (#${activeBlock.order + 1})`,
-        timestamp: Date.now(),
-        invokedSkills: ['bilingual_adapter'],
-        operationCards: [
-          {
-            id: `card_adp_${Date.now()}`,
-            kind: 'bilingual_diff',
-            skillId: 'bilingual_adapter',
-            status: 'proposed',
-            targetBlockId: activeBlock.id,
-            data: { bilingualResult },
-          },
-        ],
-      });
+      if (multiSelected.length > 1) {
+        const seqRes = await adaptDialogueSequence({
+          project,
+          selectedBlocks: multiSelected,
+          sourceLang,
+          targetLang,
+          dialect: project.dialect,
+          dubrovnikRegister: project.dubrovnikRegister,
+          apiKey: getApiKey(),
+          modelId: project.aiSettings.textModel,
+          onProgress: (p) =>
+            updateAgentTask(taskId, {
+              label: p.label,
+              phase: p.phase,
+              phaseDetail: p.detail,
+              chunkIndex: p.chunkIndex,
+              totalChunks: p.totalChunks,
+            }),
+        });
+        addTurnMessage(activeConversation.id, {
+          id: `msg_adp_seq_${Date.now()}`,
+          role: 'assistant',
+          compartmentId: activeCompartmentId,
+          content: seqRes.summary,
+          timestamp: Date.now(),
+          invokedSkills: ['bilingual_adapter'],
+          executionSource: seqRes.executionSource,
+          modelUsed: seqRes.modelUsed,
+          fallbackReason: seqRes.fallbackReason,
+          tokenUsage: seqRes.tokenUsage,
+          operationCards: [
+            {
+              id: `card_adp_seq_${Date.now()}`,
+              kind: 'bilingual_sequence_diff',
+              skillId: 'bilingual_adapter',
+              title: `${sourceLang.toUpperCase()} → ${targetLang.toUpperCase()} (${seqRes.diffs.length} ${project.defaultLanguage === 'hr' ? 'blokova' : 'blocks'})`,
+              status: 'proposed',
+              data: { bilingualSequenceDiff: seqRes },
+            },
+          ],
+        });
+      } else {
+        const bilingualResult = await adaptBlockBilingually({
+          block: activeBlock,
+          speaker: activeBlockSpeaker,
+          sourceLang,
+          targetLang,
+          selectedText: selectedTextRange?.selectedText,
+          precedingBlocks: studioSnapshot.beforeActiveBlocks,
+          dialect: project.dialect,
+          dubrovnikRegister: project.dubrovnikRegister,
+          apiKey: getApiKey(),
+          modelId: project.aiSettings.textModel,
+        });
+        addTurnMessage(activeConversation.id, {
+          id: `msg_adp_${Date.now()}`,
+          role: 'assistant',
+          compartmentId: activeCompartmentId,
+          content: `${sourceLang.toUpperCase()} → ${targetLang.toUpperCase()} (#${activeBlock.order + 1})`,
+          timestamp: Date.now(),
+          invokedSkills: ['bilingual_adapter'],
+          operationCards: [
+            {
+              id: `card_adp_${Date.now()}`,
+              kind: 'bilingual_diff',
+              skillId: 'bilingual_adapter',
+              status: 'proposed',
+              targetBlockId: activeBlock.id,
+              data: { bilingualResult },
+            },
+          ],
+        });
+      }
+      finishAgentTask(taskId, 'completed');
+    } catch {
+      finishAgentTask(taskId, 'failed');
     } finally {
       setIsRunning(false);
     }
@@ -671,59 +765,113 @@ export const AgentDock: React.FC<AgentDockProps> = ({ width = 360 }) => {
     }
   };
 
-  // Execution handlers for Studio Director Plan Steps
+  // Execution handlers for Studio Director Plan Steps (with shared Blackboard & live progress!)
   const handleRunPlanStep = async (
     messageId: string,
     cardId: string,
-    step: DirectorPlanStep
+    step: DirectorPlanStep,
+    sharedBlackboard?: AgentRunBlackboard,
+    stepMeta?: { stepIndex: number; totalSteps: number; abortSignal?: AbortSignal }
   ) => {
     if (!activeConversation) return;
-    const res = await executeDirectorPlanStep({
-      step,
-      project: useStoriaStore.getState().project,
-      conversation: activeConversation,
-      selectedBlockId,
-      selectedTextRange,
-      apiKey: getApiKey(),
-      modelId: project.aiSettings.textModel,
-      enableSearchGrounding: project.aiSettings.enableSearchGrounding,
-    });
-    const executed =
-      res.toolActions.length > 0 ? executeAgentToolActions(res.toolActions) : [];
+    const freshProject = useStoriaStore.getState().project;
+    const blackboard = sharedBlackboard ?? createAgentRunBlackboard(freshProject);
 
-    // Update step status on the plan card
-    const msg = activeConversation.messages.find((m) => m.id === messageId);
-    const card = msg?.operationCards?.find((c) => c.id === cardId);
-    if (card?.data.plan) {
-      const updatedSteps = card.data.plan.steps.map((s) =>
-        s.id === step.id
-          ? { ...s, status: 'done' as const, resultSummary: res.reply.slice(0, 110) }
-          : s
+    // Mark step running on the plan card
+    const currentConv = (useStoriaStore.getState().project.agentConversations ?? []).find(
+      (c) => c.id === activeConversation.id
+    );
+    const currentCard = currentConv?.messages
+      .find((m) => m.id === messageId)
+      ?.operationCards?.find((c) => c.id === cardId);
+    if (currentCard?.data.plan) {
+      const runningSteps = currentCard.data.plan.steps.map((s) =>
+        s.id === step.id ? { ...s, status: 'running' as const } : s
       );
       updateOperationCardStatus(
         activeConversation.id,
         messageId,
         cardId,
-        updatedSteps.every((s) => s.status === 'done') ? 'applied' : 'proposed',
-        { plan: { ...card.data.plan, steps: updatedSteps } }
+        'proposed',
+        { plan: { ...currentCard.data.plan, steps: runningSteps } }
       );
     }
 
-    if (res.operationCards.length > 0 || executed.length > 0) {
-      addTurnMessage(activeConversation.id, {
-        id: `msg_step_${Date.now()}`,
-        role: 'assistant',
-        compartmentId: activeCompartmentId,
-        content: res.reply,
-        timestamp: Date.now(),
-        invokedSkills: res.invokedSkills,
-        toolActions: executed,
-        operationCards: res.operationCards,
-        executionSource: res.executionSource,
-        modelUsed: res.modelUsed,
-        fallbackReason: res.fallbackReason,
-        tokenUsage: res.tokenUsage,
+    const taskId = startAgentTask({
+      conversationId: activeConversation.id,
+      compartmentId: activeCompartmentId,
+      skillId: step.skillId,
+      label: `Director Step • ${step.title}`,
+      targetSummary: step.skillId,
+      stepIndex: stepMeta?.stepIndex,
+      totalSteps: stepMeta?.totalSteps,
+    });
+
+    try {
+      const res = await executeDirectorPlanStep({
+        step,
+        project: useStoriaStore.getState().project,
+        conversation: activeConversation,
+        selectedBlockId,
+        selectedTextRange,
+        apiKey: getApiKey(),
+        modelId: project.aiSettings.textModel,
+        enableSearchGrounding: project.aiSettings.enableSearchGrounding,
+        blackboard,
+        abortSignal: stepMeta?.abortSignal,
+        onProgress: (p) =>
+          updateAgentTask(taskId, {
+            label: p.label,
+            phase: p.phase,
+            phaseDetail: p.detail,
+            chunkIndex: p.chunkIndex,
+            totalChunks: p.totalChunks,
+          }),
       });
+      const executed =
+        res.toolActions.length > 0 ? executeAgentToolActions(res.toolActions) : [];
+
+      const latestConv = (useStoriaStore.getState().project.agentConversations ?? []).find(
+        (c) => c.id === activeConversation.id
+      );
+      const card = latestConv?.messages
+        .find((m) => m.id === messageId)
+        ?.operationCards?.find((c) => c.id === cardId);
+      if (card?.data.plan) {
+        const updatedSteps = card.data.plan.steps.map((s) =>
+          s.id === step.id
+            ? { ...s, status: 'done' as const, resultSummary: res.reply.slice(0, 110) }
+            : s
+        );
+        updateOperationCardStatus(
+          activeConversation.id,
+          messageId,
+          cardId,
+          updatedSteps.every((s) => s.status === 'done') ? 'applied' : 'proposed',
+          { plan: { ...card.data.plan, steps: updatedSteps } }
+        );
+      }
+
+      if (res.operationCards.length > 0 || executed.length > 0) {
+        addTurnMessage(activeConversation.id, {
+          id: `msg_step_${Date.now()}`,
+          role: 'assistant',
+          compartmentId: activeCompartmentId,
+          content: res.reply,
+          timestamp: Date.now(),
+          invokedSkills: res.invokedSkills,
+          toolActions: executed,
+          operationCards: res.operationCards,
+          executionSource: res.executionSource,
+          modelUsed: res.modelUsed,
+          fallbackReason: res.fallbackReason,
+          pipelineTrace: res.pipelineTrace,
+          tokenUsage: res.tokenUsage,
+        });
+      }
+      finishAgentTask(taskId, 'completed');
+    } catch (err) {
+      finishAgentTask(taskId, (err as Error)?.name === 'AbortError' ? 'aborted' : 'failed');
     }
   };
 
@@ -732,10 +880,21 @@ export const AgentDock: React.FC<AgentDockProps> = ({ width = 360 }) => {
     cardId: string,
     steps: DirectorPlanStep[]
   ) => {
-    for (const step of steps) {
-      if (step.status === 'pending') {
-        await handleRunPlanStep(messageId, cardId, step);
-      }
+    abortControllerRef.current?.abort();
+    const ctrl = new AbortController();
+    abortControllerRef.current = ctrl;
+    const sharedBlackboard = createAgentRunBlackboard(useStoriaStore.getState().project);
+    const pending = steps.filter((s) => s.status === 'pending');
+    for (let i = 0; i < pending.length; i++) {
+      if (ctrl.signal.aborted) break;
+      await handleRunPlanStep(messageId, cardId, pending[i], sharedBlackboard, {
+        stepIndex: i + 1,
+        totalSteps: pending.length,
+        abortSignal: ctrl.signal,
+      });
+    }
+    if (abortControllerRef.current === ctrl) {
+      abortControllerRef.current = null;
     }
   };
 
@@ -748,14 +907,22 @@ export const AgentDock: React.FC<AgentDockProps> = ({ width = 360 }) => {
     updateBlock(id, { text: opt.text, directorNotes: opt.directorNotes });
   };
 
-  const handleApplySequenceDiff = (seq: SequenceDoctorResult) => {
+  const handleApplySequenceDiff = (
+    seq: SequenceDoctorResult,
+    selectedIds?: string[]
+  ) => {
+    const allowSet = selectedIds ? new Set(selectedIds) : null;
+    const chosen = allowSet
+      ? seq.diffs.filter((d) => allowSet.has(d.blockId))
+      : seq.diffs;
+    if (chosen.length === 0) return;
     executeAgentToolActions([
       {
         id: `seq_apply_${Date.now()}`,
         tool: 'batch_update_blocks',
         summary: seq.arcSummary,
         payload: {
-          updates: seq.diffs.map((d) => ({
+          updates: chosen.map((d) => ({
             blockId: d.blockId,
             text: d.afterText,
             directorNotes: d.afterDirectorNotes,
@@ -764,6 +931,48 @@ export const AgentDock: React.FC<AgentDockProps> = ({ width = 360 }) => {
         },
       },
     ]);
+  };
+
+  const handleApplyBilingualSequence = (
+    seq: BilingualSequenceResult,
+    selectedIds?: string[]
+  ) => {
+    const allowSet = selectedIds ? new Set(selectedIds) : null;
+    const chosen = allowSet
+      ? seq.diffs.filter((d) => allowSet.has(d.blockId))
+      : seq.diffs;
+    if (chosen.length === 0) return;
+    executeAgentToolActions([
+      {
+        id: `bi_seq_apply_${Date.now()}`,
+        tool: 'batch_update_blocks',
+        summary: seq.summary,
+        payload: {
+          updates: chosen.map((d) => ({
+            blockId: d.blockId,
+            text: d.afterText,
+            directorNotes: d.afterDirectorNotes,
+          })),
+        },
+      },
+    ]);
+  };
+
+  const handleImportDocumentAnalysis = (
+    analysis: DocumentAnalysisCardData,
+    mode: 'load_episode' | 'insert_blocks' | 'reconcile_cast'
+  ) => {
+    if (mode === 'reconcile_cast' && analysis.extractedCast?.length) {
+      handleAddExtractedCast(analysis.extractedCast);
+      return;
+    }
+    if (mode === 'load_episode' && analysis.extractedCandidate) {
+      loadCoWriterBeatAsEpisode(analysis.extractedCandidate);
+      return;
+    }
+    if (mode === 'insert_blocks' && analysis.extractedCandidate) {
+      insertSceneBeatBlocks(analysis.extractedCandidate.blocks);
+    }
   };
 
   const handleSendStoryDirectionToCoWriter = (
@@ -825,29 +1034,15 @@ export const AgentDock: React.FC<AgentDockProps> = ({ width = 360 }) => {
   const handleAddExtractedCast = (
     members: NonNullable<AgentOperationCard['data']['castExtraction']>['members']
   ) => {
-    members.forEach((m, idx) => {
-      addSpeaker(
-        castMemberToSpeaker(
-          {
-            id: `ext_${Date.now()}_${idx}`,
-            name: m.name,
-            gender: m.gender,
-            age: m.age,
-            personaPrompt: m.personaPrompt,
-            actingNotes: m.actingNotes,
-            voiceId: m.baseVoice ?? 'Aoede',
-            stylePrompt: m.stylePrompt ?? 'Natural studio delivery',
-            speakingRate: 1.0,
-            pitchAdjustment: 0,
-            lowShelfGainDb: 0,
-            midPeakGainDb: 1.5,
-            highShelfGainDb: 0.5,
-            archetype: 'broadcast_host',
-          },
-          project.speakers.length + idx
-        )
-      );
-    });
+    // Reconcile atomically via `reconcile_cast`, preserving full voice, rate, pitch & EQ settings
+    executeAgentToolActions([
+      {
+        id: `cast_reconcile_${Date.now()}`,
+        tool: 'reconcile_cast',
+        summary: `Reconciled ${members.length} cast member(s)`,
+        payload: { members },
+      },
+    ]);
   };
 
   const activeTextModel = project.aiSettings.textModel;
@@ -975,6 +1170,8 @@ export const AgentDock: React.FC<AgentDockProps> = ({ width = 360 }) => {
             selectedTextRange={selectedTextRange}
             totalContextTokens={contextEnvelope?.totalContextTokens ?? 0}
             detectedTone={studioSnapshot.detectedTone}
+            narrativeTree={contextEnvelope?.narrativeTree}
+            recommendedChunks={contextEnvelope?.recommendedChunks}
             onToggleAutoSync={(enabled) =>
               setAutoSyncSelection(activeConversation.id, enabled)
             }
@@ -1319,10 +1516,14 @@ export const AgentDock: React.FC<AgentDockProps> = ({ width = 360 }) => {
             onApplyDoctorOption={handleApplyDoctorOption}
             onApplySequenceDiff={handleApplySequenceDiff}
             onApplyBilingualResult={handleApplyBilingualResult}
+            onApplyBilingualSequence={handleApplyBilingualSequence}
             onInsertResearchRecord={handleInsertResearchRecord}
             onSendStoryDirectionToCoWriter={handleSendStoryDirectionToCoWriter}
             onApplySpeakerDsp={handleApplySpeakerDsp}
             onAddExtractedCast={handleAddExtractedCast}
+            onImportDocumentAnalysis={handleImportDocumentAnalysis}
+            onJumpToBlock={(bid) => selectBlock(bid)}
+            onStageFixPrompt={(prompt) => stagePromptText(prompt, 'replace')}
           />
         )}
 

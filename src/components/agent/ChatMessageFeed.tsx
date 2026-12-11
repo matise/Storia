@@ -12,7 +12,9 @@ import {
   AgentOperationCard,
   AgentTaskRun,
   AgentTurnMessage,
+  BilingualSequenceResult,
   DirectorPlanStep,
+  DocumentAnalysisCardData,
   SequenceDoctorResult,
 } from '../../types/agent';
 import {
@@ -37,8 +39,12 @@ export interface ChatMessageFeedProps {
   onInsertBeat: (beat: CoWriterBeatCandidate) => void;
   onLoadBeatAsEpisode: (beat: CoWriterBeatCandidate) => void;
   onApplyDoctorOption: (opt: ScriptDoctorOption, targetBlockId?: string) => void;
-  onApplySequenceDiff?: (seq: SequenceDoctorResult) => void;
+  onApplySequenceDiff?: (seq: SequenceDoctorResult, selectedBlockIds?: string[]) => void;
   onApplyBilingualResult: (res: BilingualAdaptationResult, targetBlockId?: string) => void;
+  onApplyBilingualSequence?: (
+    seq: BilingualSequenceResult,
+    selectedBlockIds?: string[]
+  ) => void;
   onInsertResearchRecord: (rec: PersonaResearchRecord) => void;
   onSendStoryDirectionToCoWriter?: (
     rec: PersonaResearchRecord,
@@ -48,6 +54,12 @@ export interface ChatMessageFeedProps {
   onAddExtractedCast: (
     members: NonNullable<AgentOperationCard['data']['castExtraction']>['members']
   ) => void;
+  onImportDocumentAnalysis?: (
+    analysis: DocumentAnalysisCardData,
+    mode: 'load_episode' | 'insert_blocks' | 'reconcile_cast'
+  ) => void;
+  onJumpToBlock?: (blockId: string) => void;
+  onStageFixPrompt?: (prompt: string) => void;
 }
 
 export const ChatMessageFeed: React.FC<ChatMessageFeedProps> = ({
@@ -63,10 +75,14 @@ export const ChatMessageFeed: React.FC<ChatMessageFeedProps> = ({
   onApplyDoctorOption,
   onApplySequenceDiff,
   onApplyBilingualResult,
+  onApplyBilingualSequence,
   onInsertResearchRecord,
   onSendStoryDirectionToCoWriter,
   onApplySpeakerDsp,
   onAddExtractedCast,
+  onImportDocumentAnalysis,
+  onJumpToBlock,
+  onStageFixPrompt,
 }) => {
   const isHr = project.defaultLanguage === 'hr';
   const bottomRef = React.useRef<HTMLDivElement | null>(null);
@@ -139,19 +155,23 @@ export const ChatMessageFeed: React.FC<ChatMessageFeedProps> = ({
           <div className="flex items-center justify-between gap-1.5 text-[9px] font-mono text-slate-400">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="font-semibold text-slate-300 truncate">{getSenderLabel(msg)}</span>
-              {msg.role === 'assistant' && msg.executionSource === 'gemini_live' && (
-                <span
-                  data-testid="msg-execution-badge-live"
-                  title={
-                    msg.tokenUsage?.totalTokens
-                      ? `${msg.modelUsed ?? 'Gemini'} • ${msg.tokenUsage.totalTokens} tokens`
-                      : msg.modelUsed ?? 'Gemini Live API'
-                  }
-                  className="px-1 py-0 rounded bg-emerald-950/80 border border-emerald-700/60 text-emerald-300 shrink-0"
-                >
-                  Live{msg.modelUsed ? ` • ${msg.modelUsed.replace('gemini-', '').replace('-preview', '')}` : ''}
-                </span>
-              )}
+              {msg.role === 'assistant' &&
+                (msg.executionSource === 'gemini_live' || msg.executionSource === 'hybrid') && (
+                  <span
+                    data-testid="msg-execution-badge-live"
+                    title={
+                      msg.tokenUsage?.totalTokens
+                        ? `${msg.modelUsed ?? 'Gemini'} • ${msg.tokenUsage.totalTokens} tokens`
+                        : msg.modelUsed ?? 'Gemini Live API'
+                    }
+                    className="px-1 py-0 rounded bg-emerald-950/80 border border-emerald-700/60 text-emerald-300 shrink-0"
+                  >
+                    {msg.executionSource === 'hybrid' ? 'Hybrid' : 'Live'}
+                    {msg.modelUsed
+                      ? ` • ${msg.modelUsed.replace('gemini-', '').replace('-preview', '')}`
+                      : ''}
+                  </span>
+                )}
               {msg.role === 'assistant' && msg.executionSource === 'local_fallback' && (
                 <span
                   data-testid="msg-execution-badge-fallback"
@@ -196,6 +216,42 @@ export const ChatMessageFeed: React.FC<ChatMessageFeedProps> = ({
           {/* Message Body */}
           <p className="whitespace-pre-wrap">{msg.content}</p>
 
+          {/* Compact Collapsible Pipeline Grounding & Split-Fuse Trace */}
+          {msg.role === 'assistant' &&
+            msg.pipelineTrace &&
+            (msg.pipelineTrace.chunksProcessed > 1 ||
+              msg.pipelineTrace.groundedCallbackBlockOrders.length > 0 ||
+              msg.pipelineTrace.documentsAnalyzed.length > 0 ||
+              msg.pipelineTrace.verificationNotes.length > 0) && (
+              <details
+                data-testid="msg-pipeline-trace"
+                className="rounded bg-slate-900/70 border border-slate-800/80 px-2 py-1 text-[9px] font-mono text-slate-400"
+              >
+                <summary className="cursor-pointer select-none text-indigo-300/90 hover:text-indigo-200">
+                  {isHr ? 'Trag uzemljenja i koraka' : 'Grounding & Pipeline Trace'}
+                  {msg.pipelineTrace.chunksProcessed > 1
+                    ? ` • ${msg.pipelineTrace.chunksProcessed} chunks`
+                    : ''}
+                  {msg.pipelineTrace.groundedCallbackBlockOrders.length > 0
+                    ? ` • Callbacks: ${msg.pipelineTrace.groundedCallbackBlockOrders.map((n) => `#${n}`).join(', ')}`
+                    : ''}
+                </summary>
+                <div className="pt-1 space-y-0.5 text-slate-400">
+                  <div>
+                    Phases: {msg.pipelineTrace.phasesExecuted.join(' → ')} ({msg.pipelineTrace.durationMs}ms)
+                  </div>
+                  {msg.pipelineTrace.documentsAnalyzed.length > 0 && (
+                    <div>Docs: {msg.pipelineTrace.documentsAnalyzed.join(', ')}</div>
+                  )}
+                  {msg.pipelineTrace.verificationNotes.length > 0 && (
+                    <div className="text-amber-300">
+                      Notes: {msg.pipelineTrace.verificationNotes.join(' | ')}
+                    </div>
+                  )}
+                </div>
+              </details>
+            )}
+
           {/* Applied Studio Tool Actions with Atomic Undo */}
           {msg.toolActions && msg.toolActions.length > 0 && (
             <div className="space-y-1 pt-1 border-t border-slate-800/80">
@@ -239,10 +295,14 @@ export const ChatMessageFeed: React.FC<ChatMessageFeedProps> = ({
                   onApplyDoctorOption={onApplyDoctorOption}
                   onApplySequenceDiff={onApplySequenceDiff}
                   onApplyBilingualResult={onApplyBilingualResult}
+                  onApplyBilingualSequence={onApplyBilingualSequence}
                   onInsertResearchRecord={onInsertResearchRecord}
                   onSendStoryDirectionToCoWriter={onSendStoryDirectionToCoWriter}
                   onApplySpeakerDsp={onApplySpeakerDsp}
                   onAddExtractedCast={onAddExtractedCast}
+                  onImportDocumentAnalysis={onImportDocumentAnalysis}
+                  onJumpToBlock={onJumpToBlock}
+                  onStageFixPrompt={onStageFixPrompt}
                 />
               ))}
             </div>
@@ -274,14 +334,38 @@ export const ChatMessageFeed: React.FC<ChatMessageFeedProps> = ({
             )}
           </div>
           <div className="flex items-center justify-between text-[9px] font-mono text-indigo-300/80">
-            <span className="truncate">{activeTask.targetSummary}</span>
-            {typeof activeTask.stepIndex === 'number' &&
-              typeof activeTask.totalSteps === 'number' && (
+            <span className="truncate">
+              {activeTask.phase ? `[${activeTask.phase}] ` : ''}
+              {activeTask.phaseDetail || activeTask.targetSummary}
+            </span>
+            {typeof activeTask.chunkIndex === 'number' &&
+              typeof activeTask.totalChunks === 'number' &&
+              activeTask.totalChunks > 1 ? (
+                <span data-testid="chat-live-chunk-progress">
+                  Chunk {activeTask.chunkIndex}/{activeTask.totalChunks}
+                </span>
+              ) : typeof activeTask.stepIndex === 'number' &&
+                typeof activeTask.totalSteps === 'number' ? (
                 <span>
                   Step {activeTask.stepIndex}/{activeTask.totalSteps}
                 </span>
-              )}
+              ) : null}
           </div>
+          {typeof activeTask.chunkIndex === 'number' &&
+            typeof activeTask.totalChunks === 'number' &&
+            activeTask.totalChunks > 1 && (
+              <div className="w-full h-1 rounded-full bg-slate-900 overflow-hidden">
+                <div
+                  className="h-full bg-indigo-400 transition-all"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round((activeTask.chunkIndex / activeTask.totalChunks) * 100)
+                    )}%`,
+                  }}
+                />
+              </div>
+            )}
         </div>
       )}
       <div ref={bottomRef} />

@@ -17,9 +17,13 @@ import {
 import { transformToDubrovnikDialect } from '../../core/dubrovnik/dubrovnikPhonetics';
 import {
   buildDubrovnikAgentInstructions,
-  buildGeminiEndpoint,
-  stripMarkdownJsonFence,
 } from './dubrovnikAgentInstructions';
+import {
+  callGeminiGenerateContent,
+  extractJsonFromGeminiText,
+} from '../geminiClient';
+import { buildUnifiedCraftKernel } from './languageCraftEngine';
+import { buildNarrativeTree } from './narrativeTreeEngine';
 import {
   buildStudioContextSnapshot,
   formatRecentChatHistoryForPrompt,
@@ -977,16 +981,25 @@ export async function runRoleMasterChatTurn(
     attachments,
   });
 
-  const systemPrompt = buildRoleMasterSystemPrompt({
-    role,
-    snapshot,
-    language,
-    dialect,
-    dubrovnikRegister,
-    chatHistory,
-  });
-
-  const endpoint = buildGeminiEndpoint(modelId, apiKey);
+  const systemPrompt = [
+    buildRoleMasterSystemPrompt({
+      role,
+      snapshot,
+      language,
+      dialect,
+      dubrovnikRegister,
+      chatHistory,
+    }),
+    buildUnifiedCraftKernel({
+      language,
+      dialect,
+      dubrovnikRegister,
+      narrativeTree: buildNarrativeTree(snapshotProject),
+      speakers: snapshot.speakers,
+      focusedSpeakerIds: snapshot.activeBlockSpeaker ? [snapshot.activeBlockSpeaker.id] : [],
+      includeVoiceDna: true,
+    }),
+  ].join('\n\n');
 
   const userParts: Array<
     | { text: string }
@@ -1013,43 +1026,36 @@ export async function runRoleMasterChatTurn(
   }
 
   try {
-    const response = await fetchImpl(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: abortSignal,
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemPrompt }],
+    const apiRes = await callGeminiGenerateContent({
+      modelId,
+      apiKey,
+      systemInstruction: {
+        parts: [{ text: systemPrompt }],
+      },
+      contents: [
+        {
+          role: 'user',
+          parts: userParts,
         },
-        contents: [
-          {
-            role: 'user',
-            parts: userParts,
-          },
-        ],
-        generationConfig: {
-          temperature: 0.65,
-          responseMimeType: 'application/json',
-        },
-      }),
+      ],
+      generationConfig: {
+        temperature: 0.65,
+        responseMimeType: 'application/json',
+      },
+      fetchImpl,
+      abortSignal,
     });
 
-    if (!response.ok) {
+    if (!apiRes.ok || !apiRes.rawText) {
       return fallback;
     }
 
-    const data = await response.json();
-    const rawJson = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (typeof rawJson !== 'string') {
-      return fallback;
-    }
-
-    const parsed = JSON.parse(stripMarkdownJsonFence(rawJson)) as {
+    const parsed = extractJsonFromGeminiText<{
       reply?: string;
       toolActions?: unknown[];
       suggestedFollowUps?: unknown[];
-    };
-    if (!parsed.reply || typeof parsed.reply !== 'string') {
+    }>(apiRes.rawText);
+    if (!parsed || !parsed.reply || typeof parsed.reply !== 'string') {
       return fallback;
     }
 

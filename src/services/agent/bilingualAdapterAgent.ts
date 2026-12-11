@@ -4,17 +4,33 @@ import {
   CroatianDialect,
   DubrovnikRegister,
   GeminiTextModelId,
+  Project,
   ScriptBlock,
   Speaker,
   SupportedLanguage,
 } from '../../types/storia';
+import {
+  AgentPipelineProgress,
+  AgentRunBlackboard,
+  BilingualSequenceBlockDiff,
+  BilingualSequenceResult,
+} from '../../types/agent';
 import { transformToDubrovnikDialect } from '../../core/dubrovnik/dubrovnikPhonetics';
 import {
   buildDubrovnikAgentInstructions,
-  buildGeminiEndpoint,
-  stripMarkdownJsonFence,
 } from './dubrovnikAgentInstructions';
+import {
+  callGeminiGenerateContent,
+  extractJsonFromGeminiText,
+} from '../geminiClient';
 import { formatRecentChatHistoryForPrompt } from './agentContextBuilder';
+import {
+  buildWorkingLanguageResonance,
+} from './languageCraftEngine';
+import {
+  formatCarryForwardStateForPrompt,
+} from './contextChunker';
+import { runSplitAndFuseBlockPipeline } from './agentPipeline';
 
 /**
  * Constructs the linguistic and morphological gender-agreement prompt for Bilingual Adaptation.
@@ -287,35 +303,55 @@ export async function adaptBlockBilingually(options: {
     dubrovnikRegister,
   });
 
-  const endpoint = buildGeminiEndpoint(modelId, apiKey);
-
   try {
-    const response = await fetchImpl(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: abortSignal,
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.35,
-          responseMimeType: 'application/json',
-        },
-      }),
+    const apiRes = await callGeminiGenerateContent({
+      modelId,
+      apiKey,
+      systemInstruction: {
+        parts: [
+          {
+            text: buildWorkingLanguageResonance({
+              language: targetLang,
+              dialect: targetLang === 'hr' ? dialect : 'standard',
+              dubrovnikRegister,
+            }),
+          },
+        ],
+      },
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: 0.35,
+        responseMimeType: 'application/json',
+      },
+      fetchImpl,
+      abortSignal,
     });
 
-    if (!response.ok) {
-      return buildFallbackBilingualAdaptation({ block, speaker, sourceLang, targetLang });
+    if (!apiRes.ok || !apiRes.rawText) {
+      return buildFallbackBilingualAdaptation({
+        block,
+        speaker,
+        sourceLang,
+        targetLang,
+        selectedText,
+        customInstruction,
+        dialect,
+        dubrovnikRegister,
+      });
     }
 
-    const data = await response.json();
-    const rawJson = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (typeof rawJson !== 'string') {
-      return buildFallbackBilingualAdaptation({ block, speaker, sourceLang, targetLang });
-    }
-
-    const parsed = JSON.parse(stripMarkdownJsonFence(rawJson)) as Partial<BilingualAdaptationResult>;
-    if (!parsed.adaptedText || typeof parsed.adaptedText !== 'string') {
-      return buildFallbackBilingualAdaptation({ block, speaker, sourceLang, targetLang });
+    const parsed = extractJsonFromGeminiText<Partial<BilingualAdaptationResult>>(apiRes.rawText);
+    if (!parsed || !parsed.adaptedText || typeof parsed.adaptedText !== 'string') {
+      return buildFallbackBilingualAdaptation({
+        block,
+        speaker,
+        sourceLang,
+        targetLang,
+        selectedText,
+        customInstruction,
+        dialect,
+        dubrovnikRegister,
+      });
     }
 
     return {
@@ -333,7 +369,262 @@ export async function adaptBlockBilingually(options: {
     if (abortSignal?.aborted || (err as Error)?.name === 'AbortError') {
       throw err;
     }
-    return buildFallbackBilingualAdaptation({ block, speaker, sourceLang, targetLang });
+    return buildFallbackBilingualAdaptation({
+      block,
+      speaker,
+      sourceLang,
+      targetLang,
+      selectedText,
+      customInstruction,
+      dialect,
+      dubrovnikRegister,
+    });
   }
+}
+
+/**
+ * Holistic Split-and-Fuse Multi-Block Bilingual & Dubrovnik Dialect Sequence Adapter.
+ * Automatically partitions large block selections along Story Tree scene boundaries,
+ * carries a consistent Terminology & Idiom Glossary across chunks, passes surrounding neighbor
+ * lines for emotional & addressee-gender continuity, and verifies Croatian/Dubrovnik integrity.
+ */
+export async function adaptDialogueSequence(options: {
+  project: Project;
+  selectedBlocks: ScriptBlock[];
+  sourceLang: SupportedLanguage;
+  targetLang: SupportedLanguage;
+  dialect?: CroatianDialect;
+  dubrovnikRegister?: DubrovnikRegister;
+  customInstruction?: string;
+  apiKey?: string | null;
+  modelId?: GeminiTextModelId;
+  fetchImpl?: typeof fetch;
+  abortSignal?: AbortSignal;
+  blackboard?: AgentRunBlackboard;
+  onProgress?: (progress: AgentPipelineProgress) => void;
+}): Promise<BilingualSequenceResult> {
+  const {
+    project,
+    selectedBlocks,
+    sourceLang,
+    targetLang,
+    dialect = project.dialect ?? 'standard',
+    dubrovnikRegister = project.dubrovnikRegister ?? 'contemporary',
+    customInstruction = '',
+    apiKey,
+    modelId = project.aiSettings.textModel,
+    fetchImpl = typeof fetch !== 'undefined' ? fetch : undefined,
+    abortSignal,
+    blackboard,
+    onProgress,
+  } = options;
+
+  const isDubrovnikOnly = sourceLang === 'hr' && targetLang === 'hr' && dialect === 'dubrovnik';
+  const taskLabel = isDubrovnikOnly
+    ? 'Dubrovnik Dialect'
+    : `Bilingual Adapter (${sourceLang.toUpperCase()}→${targetLang.toUpperCase()})`;
+
+  const speakers = project.speakers;
+  const hasKey = Boolean(apiKey && apiKey.trim().length >= 10 && fetchImpl);
+
+  const pipelineRes = await runSplitAndFuseBlockPipeline<BilingualSequenceBlockDiff>({
+    taskLabel,
+    project,
+    targetBlocks: selectedBlocks,
+    blackboard,
+    onProgress,
+    abortSignal,
+    executeChunk: async ({ chunk, carryForward, liveBeforeOverlap }) => {
+      const buildLocalChunkDiffs = (reason?: string) => {
+        const diffs: BilingualSequenceBlockDiff[] = chunk.targetBlocks.map((blk) => {
+          const spk = speakers.find((s) => s.id === blk.speakerId);
+          if (isDubrovnikOnly) {
+            const transformed = transformToDubrovnikDialect(blk.text, dubrovnikRegister);
+            return {
+              blockId: blk.id,
+              blockOrder: blk.order,
+              speakerName: spk?.name ?? blk.type.toUpperCase(),
+              beforeText: blk.text,
+              afterText: transformed,
+              beforeDirectorNotes: blk.directorNotes,
+              afterDirectorNotes: blk.directorNotes,
+              genderAgreementApplied:
+                spk?.gender === 'female' ? 'Ženski rod (-la)' : 'Muški rod (-ō)',
+              culturalNotes: `Ragusan vernacular (${dubrovnikRegister})`,
+            };
+          }
+          const fb = buildFallbackBilingualAdaptation({
+            block: blk,
+            speaker: spk,
+            sourceLang,
+            targetLang,
+            customInstruction,
+            dialect,
+            dubrovnikRegister,
+          });
+          return {
+            blockId: blk.id,
+            blockOrder: blk.order,
+            speakerName: spk?.name ?? blk.type.toUpperCase(),
+            beforeText: blk.text,
+            afterText: fb.adaptedText,
+            beforeDirectorNotes: blk.directorNotes,
+            afterDirectorNotes: fb.adaptedDirectorNotes ?? blk.directorNotes,
+            genderAgreementApplied: fb.genderAgreementApplied,
+            culturalNotes: fb.culturalNotes,
+          };
+        });
+        return {
+          items: diffs,
+          executionSource: 'local_fallback' as const,
+          fallbackReason: reason,
+          verificationEntries: diffs.map((d) => ({
+            blockId: d.blockId,
+            speakerId: chunk.targetBlocks.find((b) => b.id === d.blockId)?.speakerId,
+            text: d.afterText,
+            directorNotes: d.afterDirectorNotes,
+          })),
+        };
+      };
+
+      if (!hasKey) {
+        return buildLocalChunkDiffs('No Gemini API key configured');
+      }
+
+      const fmt = (b: ScriptBlock) => {
+        const spk = speakers.find((s) => s.id === b.speakerId);
+        const genderTag = spk ? `, gender:${spk.gender}` : '';
+        return `#${b.order + 1} (id:${b.id}) [${b.type}] ${spk?.name ?? b.type.toUpperCase()}${genderTag} (${b.directorNotes || 'neutral'}): "${b.text}"`;
+      };
+
+      const prompt = [
+        isDubrovnikOnly
+          ? `You are a master Dubrovnik (Ragusan) Literary Dialect Coach adapting a connected sequence of ${chunk.targetBlocks.length} blocks into authentic ${dubrovnikRegister} Dubrovnik vernacular while preserving every beat of emotion, subtext, and spoken cadence.`
+          : `You are an elite Bilingual Audio Drama Adapter translating & culturally adapting a connected sequence of ${chunk.targetBlocks.length} blocks from ${sourceLang.toUpperCase()} to ${targetLang.toUpperCase()}${targetLang === 'hr' && dialect === 'dubrovnik' ? ` in authentic ${dubrovnikRegister} Dubrovnik dialect` : ''}.`,
+        buildWorkingLanguageResonance({
+          language: targetLang,
+          dialect: targetLang === 'hr' ? dialect : 'standard',
+          dubrovnikRegister,
+        }),
+        formatCarryForwardStateForPrompt(carryForward, chunk.index, chunk.totalChunks),
+        liveBeforeOverlap.length > 0
+          ? `PRECEDING CONTEXT (do NOT include in output updates, use for tone/addressee continuity):\n${liveBeforeOverlap.map(fmt).join('\n')}`
+          : '',
+        `TARGET SEQUENCE TO ADAPT (${chunk.targetBlocks.length} blocks):\n${chunk.targetBlocks.map(fmt).join('\n')}`,
+        chunk.afterOverlap.length > 0
+          ? `FOLLOWING CONTEXT (do NOT include in output updates, use for smooth handoff):\n${chunk.afterOverlap.map(fmt).join('\n')}`
+          : '',
+        customInstruction.trim() ? `USER DIRECTION: "${customInstruction.trim()}"` : '',
+        `Return ONLY valid JSON:`,
+        `{`,
+        `  "summary": "1 sentence summarizing adaptation choices",`,
+        `  "glossary": { "sourceTerm": "consistentTargetTerm" },`,
+        `  "updates": [ { "blockId": "...", "adaptedText": "...", "adaptedDirectorNotes": "...", "genderAgreementApplied": "...", "culturalNotes": "..." } ]`,
+        `}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const apiRes = await callGeminiGenerateContent({
+        modelId,
+        apiKey,
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: isDubrovnikOnly ? 0.45 : 0.35,
+          responseMimeType: 'application/json',
+        },
+        fetchImpl,
+        abortSignal,
+      });
+
+      if (!apiRes.ok || !apiRes.rawText) {
+        return buildLocalChunkDiffs(
+          apiRes.errorMessage || `Gemini API failed (${apiRes.errorCode})`
+        );
+      }
+
+      const parsed = extractJsonFromGeminiText<{
+        summary?: string;
+        glossary?: Record<string, string>;
+        updates?: Array<{
+          blockId?: string;
+          adaptedText?: string;
+          text?: string;
+          adaptedDirectorNotes?: string;
+          directorNotes?: string;
+          genderAgreementApplied?: string;
+          culturalNotes?: string;
+        }>;
+      }>(apiRes.rawText);
+
+      if (!parsed || !Array.isArray(parsed.updates) || parsed.updates.length === 0) {
+        return buildLocalChunkDiffs('Invalid bilingual sequence JSON response');
+      }
+
+      const byId = new Map(
+        parsed.updates
+          .filter((u) => u && typeof u.blockId === 'string')
+          .map((u) => [u.blockId!, u])
+      );
+
+      const diffs: BilingualSequenceBlockDiff[] = chunk.targetBlocks.map((blk, idx) => {
+        const spk = speakers.find((s) => s.id === blk.speakerId);
+        const u = byId.get(blk.id) ?? parsed.updates![idx];
+        const nextText = (u?.adaptedText ?? u?.text ?? blk.text).trim() || blk.text;
+        return {
+          blockId: blk.id,
+          blockOrder: blk.order,
+          speakerName: spk?.name ?? blk.type.toUpperCase(),
+          beforeText: blk.text,
+          afterText: nextText,
+          beforeDirectorNotes: blk.directorNotes,
+          afterDirectorNotes: (u?.adaptedDirectorNotes ?? u?.directorNotes ?? blk.directorNotes ?? '').trim(),
+          genderAgreementApplied:
+            u?.genderAgreementApplied?.trim() ||
+            (spk?.gender === 'female' ? 'Feminine (-la)' : 'Masculine (-o)'),
+          culturalNotes: u?.culturalNotes?.trim() || '',
+        };
+      });
+
+      return {
+        items: diffs,
+        executionSource: 'gemini_live' as const,
+        modelUsed: modelId,
+        tokenUsage: apiRes.usage,
+        glossaryUpdates: parsed.glossary,
+        emotionalSummary: parsed.summary,
+        verificationEntries: diffs.map((d) => ({
+          blockId: d.blockId,
+          speakerId: chunk.targetBlocks.find((b) => b.id === d.blockId)?.speakerId,
+          text: d.afterText,
+          directorNotes: d.afterDirectorNotes,
+        })),
+      };
+    },
+  });
+
+  const isHr = project.defaultLanguage === 'hr';
+  const summary = isDubrovnikOnly
+    ? isHr
+      ? `Prilagođeno ${pipelineRes.items.length} blokova u autentični dubrovački govor (${dubrovnikRegister}) kroz ${pipelineRes.chunksProcessed} korak(a).`
+      : `Adapted ${pipelineRes.items.length} block(s) into authentic Dubrovnik vernacular (${dubrovnikRegister}) across ${pipelineRes.chunksProcessed} chunk(s).`
+    : isHr
+      ? `Jezično prilagođeno ${pipelineRes.items.length} blokova (${sourceLang.toUpperCase()} → ${targetLang.toUpperCase()}) kroz ${pipelineRes.chunksProcessed} korak(a) uz očuvanje terminologije i roda.`
+      : `Adapted ${pipelineRes.items.length} block(s) (${sourceLang.toUpperCase()} → ${targetLang.toUpperCase()}) across ${pipelineRes.chunksProcessed} chunk(s) with terminology & gender continuity.`;
+
+  return {
+    sourceLang,
+    targetLang,
+    dialectApplied: targetLang === 'hr' ? dialect : 'standard',
+    dubrovnikRegister: targetLang === 'hr' && dialect === 'dubrovnik' ? dubrovnikRegister : undefined,
+    summary,
+    glossaryTerms: pipelineRes.finalCarryForward.glossary,
+    diffs: pipelineRes.items,
+    chunksProcessed: pipelineRes.chunksProcessed,
+    executionSource: pipelineRes.executionSource,
+    modelUsed: pipelineRes.modelUsed,
+    fallbackReason: pipelineRes.fallbackReason,
+    tokenUsage: pipelineRes.tokenUsage,
+  };
 }
 

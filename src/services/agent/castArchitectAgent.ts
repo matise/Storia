@@ -12,10 +12,13 @@ import {
 } from '../../types/storia';
 import {
   buildDubrovnikAgentInstructions,
-  buildGeminiEndpoint,
-  stripMarkdownJsonFence,
 } from './dubrovnikAgentInstructions';
+import {
+  callGeminiGenerateContent,
+  extractJsonFromGeminiText,
+} from '../geminiClient';
 import { SPEAKER_COLORS } from './episodeArchitectAgent';
+import { buildWorkingLanguageResonance } from './languageCraftEngine';
 
 export interface ExtractedCastMember {
   id: string;
@@ -35,6 +38,8 @@ export interface ExtractedCastMember {
   sampleDialogue?: string;
   acousticRationale?: string;
   selected?: boolean;
+  matchedExistingSpeakerId?: string;
+  reconciliationAction?: 'create' | 'enrich_existing';
 }
 
 export interface CastExtractionResult {
@@ -467,23 +472,43 @@ export function buildFallbackCastExtraction(params: {
 export async function extractCastFromDocumentWithAi(params: {
   prompt?: string;
   attachments?: CoWriterAttachment[];
+  existingSpeakers?: Speaker[];
   language: SupportedLanguage;
   dialect?: CroatianDialect;
   dubrovnikRegister?: DubrovnikRegister;
   apiKey?: string | null;
   textModel?: GeminiTextModelId;
+  fetchImpl?: typeof fetch;
   abortSignal?: AbortSignal;
 }): Promise<CastExtractionResult> {
   const {
     prompt = '',
     attachments = [],
+    existingSpeakers = [],
     language,
     dialect = 'standard',
     dubrovnikRegister = 'contemporary',
     apiKey,
     textModel,
+    fetchImpl = typeof fetch !== 'undefined' ? fetch : undefined,
     abortSignal,
   } = params;
+
+  const attachReconciliation = (chars: ExtractedCastMember[]): ExtractedCastMember[] =>
+    chars.map((c) => {
+      const lower = c.name.trim().toLowerCase();
+      const matched = existingSpeakers.find(
+        (s) =>
+          s.name.toLowerCase() === lower ||
+          s.name.toLowerCase().includes(lower) ||
+          lower.includes(s.name.toLowerCase())
+      );
+      return {
+        ...c,
+        matchedExistingSpeakerId: matched?.id,
+        reconciliationAction: matched ? 'enrich_existing' : 'create',
+      };
+    });
 
   const fallback = buildFallbackCastExtraction({
     prompt,
@@ -492,28 +517,32 @@ export async function extractCastFromDocumentWithAi(params: {
     dialect,
     dubrovnikRegister,
   });
+  fallback.characters = attachReconciliation(fallback.characters);
 
-  if (!apiKey || apiKey.trim().length < 10) {
+  if (!apiKey || apiKey.trim().length < 10 || !fetchImpl) {
     return fallback;
   }
 
   try {
-    const systemInstruction = buildCastExtractionSystemPrompt(
-      language,
-      dialect,
-      dubrovnikRegister
-    );
-    const endpoint = buildGeminiEndpoint(
-      textModel ?? 'gemini-2.5-flash',
-      apiKey.trim()
-    );
+    const existingCastBlock =
+      existingSpeakers.length > 0
+        ? `EXISTING PROJECT CAST (reconcile aliases, avoid assigning duplicate baseVoices already in use: ${existingSpeakers.map((s) => `${s.name} [${s.voice.baseVoice}]`).join(', ')}):`
+        : '';
+
+    const systemInstruction = [
+      buildCastExtractionSystemPrompt(language, dialect, dubrovnikRegister),
+      buildWorkingLanguageResonance({ language, dialect, dubrovnikRegister }),
+      existingCastBlock,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
 
     const parts: Array<
       | { text: string }
       | { inlineData: { mimeType: string; data: string } }
     > = [
       {
-        text: `Cast Extraction Instruction: Thoroughly inspect the attached character bible, screenplay dossier, or story premise. Extract all prominent characters with rich archetypes, dialogue delivery styles, and assigned voices. Prompt instructions: ${prompt.trim() || 'Extract full dramatic cast.'}`,
+        text: `Cast Extraction Instruction: Thoroughly inspect the attached character bible, screenplay dossier, transcript, or story premise. First map all aliases and relationships between speakers, infer each character's gender, vocal cadence, and dialect cues from both descriptions AND their actual lines, then extract rich production-ready speaker profiles. Prompt instructions: ${prompt.trim() || 'Extract full dramatic cast.'}`,
       },
     ];
 
@@ -537,51 +566,39 @@ export async function extractCastFromDocumentWithAi(params: {
       }
     }
 
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
+    const apiRes = await callGeminiGenerateContent({
+      modelId: textModel ?? 'gemini-2.5-flash',
+      apiKey: apiKey.trim(),
+      systemInstruction: {
+        parts: [{ text: systemInstruction }],
       },
-      signal: abortSignal,
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemInstruction }],
+      contents: [
+        {
+          role: 'user',
+          parts,
         },
-        contents: [
-          {
-            role: 'user',
-            parts,
-          },
-        ],
-        generationConfig: {
-          temperature: 0.4,
-          responseMimeType: 'application/json',
-        },
-      }),
+      ],
+      generationConfig: {
+        temperature: 0.4,
+        responseMimeType: 'application/json',
+      },
+      fetchImpl,
+      abortSignal,
     });
 
-    if (!response.ok) {
+    if (!apiRes.ok || !apiRes.rawText) {
       return fallback;
     }
 
-    const data = await response.json();
-    const rawText: string | undefined =
-      data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!rawText) {
-      return fallback;
-    }
+    const parsed = extractJsonFromGeminiText<Partial<CastExtractionResult>>(apiRes.rawText);
 
-    const parsed = JSON.parse(
-      stripMarkdownJsonFence(rawText)
-    ) as Partial<CastExtractionResult>;
-
-    if (!Array.isArray(parsed.characters) || parsed.characters.length === 0) {
+    if (!parsed || !Array.isArray(parsed.characters) || parsed.characters.length === 0) {
       return fallback;
     }
 
     const now = Date.now();
-    const normalizedCharacters: ExtractedCastMember[] = parsed.characters.map(
-      (c, idx) => {
+    const normalizedCharacters: ExtractedCastMember[] = attachReconciliation(
+      parsed.characters.map((c, idx) => {
         const rawGender = String(c.gender ?? 'male').toLowerCase();
         const validGender: Gender =
           rawGender === 'female' ||
@@ -619,7 +636,7 @@ export async function extractCastFromDocumentWithAi(params: {
           acousticRationale: c.acousticRationale?.trim() || undefined,
           selected: true,
         };
-      }
+      })
     );
 
     return {

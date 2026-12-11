@@ -293,6 +293,7 @@ export const ProjectPropertiesModal: React.FC = () => {
       const result = await extractCastFromDocumentWithAi({
         prompt: aiEpisodePrompt,
         attachments: aiAttachments,
+        existingSpeakers: project.speakers,
         language: project.defaultLanguage,
         dialect: project.dialect,
         dubrovnikRegister: project.dubrovnikRegister,

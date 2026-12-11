@@ -18,7 +18,18 @@ import {
   AgentTurnMessage,
   ChatContextBlock,
   estimateContextTokens,
+  NarrativeSceneNode,
 } from '../../types/agent';
+import {
+  buildNarrativeTree,
+  computeToneSpectrum,
+  formatNarrativeTreeForPrompt,
+} from './narrativeTreeEngine';
+import {
+  gatherGroundedContext,
+  getSceneByOneBasedIndex,
+} from './agentQueryTools';
+import { estimateRecommendedChunkCount } from './contextChunker';
 
 export type DetectedStoryTone =
   | 'comedy_satire'
@@ -68,66 +79,7 @@ const STOPWORDS = new Set([
 ]);
 
 export function detectStoryTone(textCorpus: string, dialect?: CroatianDialect): DetectedStoryTone {
-  const lower = textCorpus.toLowerCase();
-
-  if (
-    /comedy|komedij|satir|humor|funny|smiješ|škerac|sitcom|parodij|ironi|witty|joke|šala/.test(
-      lower
-    )
-  ) {
-    return 'comedy_satire';
-  }
-  if (
-    /podcast|interview|intervju|voditelj|host|debata|debate|panel|talk show|emisij|analiz/.test(
-      lower
-    )
-  ) {
-    return 'podcast_talk';
-  }
-  if (
-    /sci-fi|scifi|svemir|space|orbital|cyber|ai\b|quantum|kvant|telemetr|fuzij|signal|station|postaj|dron|algorit/.test(
-      lower
-    )
-  ) {
-    return 'scifi_tech';
-  }
-  if (
-    dialect === 'dubrovnik' ||
-    /dubrovnik|ragus|stradun|lazaret|kupari|mlini|bura|jugo|more|morsk|obal|otok|jadrans|gospar|grad\b|porat/.test(
-      lower
-    )
-  ) {
-    return 'coastal_mediterranean';
-  }
-  if (
-    /fantasy|fantazij|myth|mitolog|magic|magij|dragon|zmaj|legend|ancient|drevn|kraljevstv| prophecy/.test(
-      lower
-    )
-  ) {
-    return 'fantasy_myth';
-  }
-  if (
-    /15\d\d|16\d\d|17\d\d|18\d\d|19[0-4]\d|republika|renesans|barok|povijes|historical|stoljeć|century|kralj|knež/.test(
-      lower
-    )
-  ) {
-    return 'historical_period';
-  }
-  if (
-    /ljubav|love|romance|romans|brak|marriage|obitelj|family|prijatelj|friend|srce|heart|intimat|confess|oprost/.test(
-      lower
-    )
-  ) {
-    return 'intimate_drama';
-  }
-  if (
-    /triler|thriller|mystery|misterij|detektiv|inspektor|murder|ubojstv|clue|trag|noir|istrag|conspirac|urot/.test(
-      lower
-    )
-  ) {
-    return 'thriller_mystery';
-  }
-  return 'contemporary_drama';
+  return computeToneSpectrum(textCorpus, dialect).primary;
 }
 
 export function extractContextKeywords(textCorpus: string, maxKeywords = 8): string[] {
@@ -516,6 +468,32 @@ export function createResearchNoteContextBlock(
   };
 }
 
+export function createSceneContextBlock(
+  scene: NarrativeSceneNode,
+  projectBlocks: ScriptBlock[],
+  options?: { pinned?: boolean }
+): ChatContextBlock {
+  const idSet = new Set(scene.blockIds);
+  const sceneBlocks = projectBlocks
+    .filter((b) => idSet.has(b.id))
+    .sort((a, b) => a.order - b.order);
+  const textPayload = sceneBlocks.map((b) => b.text).join('\n');
+  return {
+    id: `ctx_scene_${scene.id}_${Date.now()}`,
+    type: 'script_blocks',
+    label: `Scene ${scene.index + 1} (#${scene.startOrder + 1}–#${scene.endOrder + 1})`,
+    enabled: true,
+    pinned: options?.pinned ?? true,
+    autoSynced: false,
+    tokenEstimate: estimateContextTokens(textPayload) + sceneBlocks.length * 8,
+    payload: {
+      blockIds: sceneBlocks.map((b) => b.id),
+      includeFullText: true,
+    },
+    createdAt: Date.now(),
+  };
+}
+
 export function createCustomNoteContextBlock(
   label: string,
   noteText: string
@@ -585,6 +563,21 @@ export function resolvePromptReferences(
   if (/@(?:episode|epizoda|full[_-]?episode)\b/i.test(promptText)) {
     includeFullEpisode = true;
     labels.push('@episode');
+  }
+
+  // 1b. @scene:N / @scena:N (Story Tree Scene binding!)
+  const sceneRegex = /@(?:scene|scena)[:#]?(\d+)\b/gi;
+  let sceneMatch: RegExpExecArray | null;
+  let cachedTree: ReturnType<typeof buildNarrativeTree> | null = null;
+  while ((sceneMatch = sceneRegex.exec(promptText)) !== null) {
+    const sceneNum = parseInt(sceneMatch[1], 10);
+    if (!cachedTree) cachedTree = buildNarrativeTree(project);
+    const { scene, blocks } = getSceneByOneBasedIndex(project, cachedTree, sceneNum);
+    if (scene && blocks.length > 0) {
+      for (const blk of blocks) blockIdSet.add(blk.id);
+      const tag = `@scene:${sceneNum}`;
+      if (!labels.includes(tag)) labels.push(tag);
+    }
   }
 
   // 2. Block ranges: @#2-5 or @#2–5
@@ -796,6 +789,27 @@ export function buildAgentContextEnvelope(options: {
         ? allSpeakers.filter((s) => s.id === primaryBlock.speakerId)
         : allSpeakers.slice(0, 2);
 
+  // Build Storytelling Tree & Phase-2 Grounded Long-Range Callbacks
+  const grounded = gatherGroundedContext({
+    project,
+    targetBlocks: selectedBlocks.length > 0 ? selectedBlocks : primaryBlock ? [primaryBlock] : [],
+    beforeNeighbors,
+    afterNeighbors,
+    promptText,
+  });
+  const narrativeTree = grounded.narrativeTree;
+  const groundedCallbacks = grounded.callbacks;
+
+  // Estimate Split-and-Fuse chunk count for the active target set
+  const effectiveTargetBlocks = includeFullEpisode
+    ? allBlocks.filter((b) => b.type === 'dialogue' || b.type === 'narration')
+    : selectedBlocks.length > 0
+      ? selectedBlocks
+      : primaryBlock
+        ? [primaryBlock]
+        : [];
+  const recommendedChunks = estimateRecommendedChunkCount(effectiveTargetBlocks);
+
   // Build whole-dataset Episode Index (always visible to Studio Director & all Skills)
   const formatLine = (b: ScriptBlock, full: boolean) => {
     const spkName =
@@ -803,14 +817,15 @@ export function buildAgentContextEnvelope(options: {
     const notes = b.directorNotes ? ` (${b.directorNotes})` : '';
     const marker = explicitBlockIdSet.has(b.id) ? '[SELECTED] ' : '';
     const snippet =
-      full || b.text.length <= 120 ? b.text : `${b.text.slice(0, 117)}...`;
+      full || b.text.length <= 160 ? b.text : `${b.text.slice(0, 157)}...`;
     return `${marker}#${b.order + 1} (id:${b.id}) [${b.type}] ${spkName}${notes}: "${snippet}"`;
   };
 
-  const showFullDataset = includeFullEpisode || allBlocks.length <= 16;
+  const showFullDataset = includeFullEpisode || allBlocks.length <= 18;
   const episodeIndexSummary = [
-    `EPISODE DATASET: "${project.title}" | Genre: ${project.metadata?.genre ?? 'Audio Drama'} | Lang: ${language.toUpperCase()}${dialect === 'dubrovnik' ? ` (Dubrovnik / ${dubrovnikRegister})` : ''} | Blocks: ${allBlocks.length}`,
+    `EPISODE DATASET: "${project.title}" | Genre: ${project.metadata?.genre ?? 'Audio Drama'} | Lang: ${language.toUpperCase()}${dialect === 'dubrovnik' ? ` (Dubrovnik / ${dubrovnikRegister})` : ''} | Blocks: ${allBlocks.length} | Scenes: ${narrativeTree.scenes.length}`,
     project.description ? `SYNOPSIS: ${project.description}` : '',
+    formatNarrativeTreeForPrompt(narrativeTree, primaryBlock?.id),
     `CAST (${allSpeakers.length}):`,
     ...allSpeakers.map(
       (s) =>
@@ -865,6 +880,13 @@ export function buildAgentContextEnvelope(options: {
     );
   }
 
+  if (groundedCallbacks.length > 0) {
+    focusedSections.push(
+      `GROUNDED LONG-RANGE STORY CALLBACKS (earlier/distant blocks linked by shared motifs/entities):\n` +
+        groundedCallbacks.map((b) => formatLine(b, true)).join('\n')
+    );
+  }
+
   if (researchNotes.length > 0) {
     focusedSections.push(
       `GENERALIZED RESEARCH & WORLD NOTES:\n` +
@@ -878,10 +900,21 @@ export function buildAgentContextEnvelope(options: {
     focusedSections.push(
       `ATTACHED DOCUMENTS (${attachments.length}):\n` +
         attachments
-          .map(
-            (a) =>
-              `- ${a.name} (${a.mimeType})${a.textContent ? `:\n${a.textContent.slice(0, 2500)}` : ' [binary/image]'}`
-          )
+          .map((a) => {
+            if (!a.textContent) return `- ${a.name} (${a.mimeType}) [binary/visual]`;
+            const len = a.textContent.length;
+            if (len <= 12000) {
+              return `- ${a.name} (${a.mimeType}, ${len} chars):\n${a.textContent}`;
+            }
+            // High-signal head + middle + tail preview when very large; full chunking handles deep extraction
+            const midStart = Math.floor(len * 0.45);
+            return (
+              `- ${a.name} (${a.mimeType}, ${len} chars — full text available via Split-and-Fuse / Document Intelligence):\n` +
+              `[HEAD]:\n${a.textContent.slice(0, 4500)}\n` +
+              `[... MID SAMPLE ...]:\n${a.textContent.slice(midStart, midStart + 2500)}\n` +
+              `[... TAIL ...]:\n${a.textContent.slice(-2500)}`
+            );
+          })
           .join('\n')
     );
   }
@@ -918,5 +951,8 @@ export function buildAgentContextEnvelope(options: {
     totalContextTokens,
     episodeIndexSummary,
     formattedContextPrompt,
+    narrativeTree,
+    groundedCallbacks,
+    recommendedChunks,
   };
 }
